@@ -138,7 +138,6 @@ dmypy.json
 wandb/
 
 # Data directories
-data/
 datasets/
 outputs/
 checkpoints/
