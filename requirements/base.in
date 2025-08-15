@@ -1,0 +1,21 @@
+# Core dependencies for Video MeanFlow Pipeline
+numpy>=1.21.0,<2.0.0
+tqdm>=4.64.0
+Pillow>=9.0.0
+imageio>=2.22.0
+
+# Video processing (core dependency)
+torchcodec==0.2.0
+
+# ML/AI frameworks
+timm>=0.6.0
+
+# Computer Vision
+opencv-python>=4.6.0
+
+# Development and formatting (optional)
+pytest>=7.0.0
+pytest-cov>=4.0.0
+
+# Optional dependencies for enhanced functionality
+# These will be handled in separate .in files based on device/use case
