@@ -24,8 +24,8 @@ A complete video generation pipeline using MeanFlow on DiT (Diffusion Transforme
 #### Interactive Setup
 ```bash
 # Clone the repository
-git clone <repository-url>
-cd video_meanflow_pipeline
+git clone https://github.com/Thehunk1206/videogen-mean-flow.git
+cd videogen-mean-flow
 
 # Run the interactive setup script
 bash setup_env.sh          # For Linux/macOS (interactive)
@@ -36,8 +36,8 @@ setup_env.bat              # For Windows (interactive)
 #### Direct Installation
 ```bash
 # Clone the repository
-git clone <repository-url>
-cd video_meanflow_pipeline
+git clone https://github.com/Thehunk1206/videogen-mean-flow.git
+cd videogen-mean-flow
 
 # Install with specific device support
 bash install.sh --cpu      # For CPU-only installation
@@ -48,8 +48,8 @@ bash install.sh --cu124    # For CUDA 12.4 installation
 
 ```bash
 # Clone the repository
-git clone <repository-url>
-cd video_meanflow_pipeline
+git clone https://github.com/Thehunk1206/videogen-mean-flow.git
+cd videogen-mean-flow
 
 # Create and activate virtual environment
 python -m venv venv
