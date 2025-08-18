@@ -5,7 +5,8 @@ A complete video generation pipeline using MeanFlow on DiT (Diffusion Transforme
 ## Features
 
 - **Video Generation**: Generate high-quality videos using MeanFlow algorithm
-- **Multi-GPU Training**: Distributed training support with DDP and Accelerate
+- **Appearance Conditioning**: Support for conditioning frames to maintain consistent character/avatar appearance across video sequences
+- **Multi-GPU Training**: Distributed training support with Accelerate
 - **Mixed Precision**: FP16/BF16 training and inference for memory efficiency
 - **Memory Optimization**: 8-bit optimization with bitsandbytes
 - **Comprehensive Logging**: Integration with Weights & Biases
@@ -91,25 +92,75 @@ pip install accelerate>=0.15.0    # For multi-GPU training
 
 ### Training
 
-#### Single GPU Training
+#### Quick Start with Launch Script
 ```bash
-python vidmf/training/train_video_meanflow.py --config configs/your_config.yaml
+# Basic training
+bash scripts/launch_training_accelerate.sh --video_dir /path/to/videos
+
+# Training with appearance conditioning for consistent characters
+bash scripts/launch_training_accelerate.sh \
+    --video_dir /path/to/videos \
+    --use_appearance \
+    --zero_temporal \
+    --batch_size 8
+
+# Custom configuration
+bash scripts/launch_training_accelerate.sh \
+    --video_dir /path/to/videos \
+    --experiment_name my_experiment \
+    --batch_size 4 \
+    --learning_rate 2e-4 \
+    --precision bf16 \
+    --num_epochs 200
 ```
 
-#### Multi-GPU Training
-```bash
-# Using the provided script
-bash scripts/launch_training_ddp.sh
+#### Direct Training Commands
 
-# Or directly with accelerate
-accelerate launch vidmf/training/train_video_meanflow_ddp.py --config configs/your_config.yaml
+**Single GPU Training**
+```bash
+python vidmf/training/train_video_meanflow_accelerate.py \
+    --data_dir /path/to/videos \
+    --batch_size 4 \
+    --num_epochs 100 \
+    --use_appearance_conditioning \
+    --zero_reference_temporal
 ```
+
+**Multi-GPU Training**
+```bash
+accelerate launch vidmf/training/train_video_meanflow_accelerate.py \
+    --data_dir /path/to/videos \
+    --batch_size 4 \
+    --num_epochs 100 \
+    --use_appearance_conditioning \
+    --zero_reference_temporal
+```
+
+#### Key Training Arguments
+- `--use_appearance_conditioning`: Enable conditioning frames for consistent character/avatar generation
+- `--zero_reference_temporal`: Optimize temporal handling for reference tokens (recommended for appearance conditioning)
+- `--cfg_scale`: Classifier-free guidance scale (default: 2.0)
+- `--use_first_frame_conditioning`: Enable first frame conditioning in MeanFlow
+- `--use_8bit_optimizer`: Use 8-bit optimizer for memory efficiency
+
+### Launch Script Options
+
+Use `bash scripts/launch_training_accelerate.sh --help` to see all available options:
+
+- `--video_dir`: Path to video dataset (required)
+- `--use_appearance`: Enable appearance conditioning
+- `--zero_temporal`: Optimize for reference tokens
+- `--batch_size`: Batch size per GPU
+- `--learning_rate`: Learning rate
+- `--precision`: Training precision (fp16, bf16, fp32)
+- `--num_epochs`: Number of training epochs
 
 ### Inference
 
 ```bash
 python vidmf/inference/infer_video_meanflow.py \
     --checkpoint path/to/checkpoint.pt \
+    --conditioning_frame path/to/reference_image.jpg \
     --output_dir outputs/ \
     --num_frames 16
 ```
@@ -130,10 +181,14 @@ python tests/test_multi_gpu.py
 video_meanflow_pipeline/
 ├── vidmf/                          # Main package
 │   ├── models/                     # Model implementations
-│   │   ├── video_dit.py           # DiT architecture for video
-│   │   └── video_meanflow.py      # MeanFlow algorithm
+│   │   ├── video_dit_unified.py   # Unified DiT architecture for video
+│   │   └── video_meanflow.py      # MeanFlow algorithm with CFG
+│   ├── layers/                    # Core layers and utilities
+│   │   └── basic_layers.py       # Attention layers and basic components
+│   ├── utils/                     # Utility functions
+│   │   └── utils.py              # Position embeddings and helpers
 │   ├── data/                      # Data loading and processing
-│   │   └── video_dataset.py      # Video dataset implementation
+│   │   └── video_
 │   ├── training/                  # Training scripts
 │   │   ├── train_video_meanflow.py     # Single GPU training
 │   │   ├── train_video_meanflow_ddp.py # Multi-GPU training

@@ -29,7 +29,7 @@ import imageio
 from tqdm import tqdm
 
 # Local imports
-from vidmf.models.video_dit import VideoDiT
+from vidmf.models.video_dit_legacy import VideoDiT
 from vidmf.models.video_meanflow import VideoMeanFlow
 
 warnings.filterwarnings("ignore", category=UserWarning)

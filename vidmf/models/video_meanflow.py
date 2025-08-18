@@ -3,9 +3,6 @@ import torch.nn.functional as F
 import numpy as np
 from functools import partial
 from tqdm import tqdm
-import logging
-
-logger = logging.getLogger(__name__)
 
 
 def stopgrad(x):
@@ -65,7 +62,8 @@ class VideoMeanFlow:
         normalizer=["minmax", None, None],
         flow_ratio=0.50,
         time_dist=["lognorm", -0.4, 1.0],
-        use_first_frame_conditioning=True
+        use_first_frame_conditioning=True,
+        cfg_scale=1.0  # NEW: Add CFG scale parameter
     ):
         """
         Args:
@@ -73,6 +71,7 @@ class VideoMeanFlow:
             flow_ratio: Ratio of samples to use flow (vs pure noise)
             time_dist: Time distribution settings [type, param1, param2]
             use_first_frame_conditioning: Whether to use first frame as conditioning
+            cfg_scale: Classifier-free guidance scale
         """
         self.normer = VideoNormalizer(
             mode=normalizer[0], 
@@ -82,7 +81,7 @@ class VideoMeanFlow:
         self.flow_ratio = flow_ratio
         self.time_dist = time_dist
         self.use_first_frame_conditioning = use_first_frame_conditioning
-    
+        self.cfg_scale = cfg_scale  # NEW: Store CFG scale
     def sample_t_r(self, batch_size, device):
         """Sample time variables t and r for training."""
         if self.time_dist[0] == "lognorm":
@@ -175,10 +174,10 @@ class VideoMeanFlow:
         num_frames=16, 
         sample_steps=50, 
         device="cuda",
-        guidance_scale=1.0
+        guidance_scale=None  # NEW: Optional override for guidance scale
     ):
         """
-        Sample video sequences given a first frame.
+        Sample video sequences given a first frame with CFG support.
         
         Args:
             model: Trained video DiT model
@@ -186,7 +185,7 @@ class VideoMeanFlow:
             num_frames: Number of frames to generate
             sample_steps: Number of sampling steps
             device: Device to run on
-            guidance_scale: Guidance scale (currently unused for unconditional)
+            guidance_scale: Guidance scale override (uses self.cfg_scale if None)
         
         Returns:
             Generated video: (B, C, T, H, W)
@@ -194,6 +193,9 @@ class VideoMeanFlow:
         model.eval()
         
         B, C, H, W = first_frame.shape
+        
+        # Use provided guidance_scale or fall back to instance default
+        cfg_scale = guidance_scale if guidance_scale is not None else self.cfg_scale
         
         # Initialize with noise
         z = torch.randn(B, C, num_frames, H, W, device=device)
@@ -215,12 +217,23 @@ class VideoMeanFlow:
             t_ = t.view(B, 1, 1, 1, 1)
             r_ = r.view(B, 1, 1, 1, 1)
             
-            # Model prediction
-            conditioning_kwargs = {}
-            if self.use_first_frame_conditioning:
-                conditioning_kwargs['first_frame'] = first_frame
-            
-            v = model(z, t, r, **conditioning_kwargs)
+            # NEW: CFG Implementation
+            if cfg_scale > 1.0 and self.use_first_frame_conditioning:
+                # Conditional prediction
+                v_cond = model(z, t, r, first_frame=first_frame)
+                
+                # Unconditional prediction (no first frame)
+                v_uncond = model(z, t, r, first_frame=None)
+                
+                # Apply classifier-free guidance
+                v = v_uncond + cfg_scale * (v_cond - v_uncond)
+            else:
+                # Standard conditional or unconditional sampling
+                conditioning_kwargs = {}
+                if self.use_first_frame_conditioning:
+                    conditioning_kwargs['first_frame'] = first_frame
+                
+                v = model(z, t, r, **conditioning_kwargs)
             
             # Update z: z = z - (t - r) * v
             z = z - (t_ - r_) * v
@@ -300,15 +313,13 @@ class VideoMeanFlow:
 
 if __name__ == "__main__":
     # Test VideoMeanFlow
-    from video_dit import VideoDiT
+    from vidmf.models.video_dit import VideoDiT
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     # Create model and flow
     model = VideoDiT(
-        img_size=64,
         patch_size=4,
-        num_frames=16,
         temporal_patch_size=2,
         in_channels=3,
         hidden_size=384,

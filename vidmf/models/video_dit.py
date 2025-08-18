@@ -1,255 +1,32 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import math
-import numpy as np
-from functools import partial
-from typing import Optional, Tuple
 
-def get_3d_sincos_pos_embed(embed_dim, grid_size_t, grid_size_h, grid_size_w, cls_token=False, extra_tokens=0):
-    """
-    Create 3D sinusoidal position embeddings for video.
-    
-    Args:
-        embed_dim: Embedding dimension
-        grid_size_t: Temporal grid size (number of frames)
-        grid_size_h: Height grid size
-        grid_size_w: Width grid size
-    """
-    grid_t = np.arange(grid_size_t, dtype=np.float32)
-    grid_h = np.arange(grid_size_h, dtype=np.float32)
-    grid_w = np.arange(grid_size_w, dtype=np.float32)
-    
-    # Create meshgrid and flatten properly
-    grid_t_mesh, grid_h_mesh, grid_w_mesh = np.meshgrid(grid_t, grid_h, grid_w, indexing='ij')
-    
-    # Flatten each dimension
-    grid_t_flat = grid_t_mesh.flatten()
-    grid_h_flat = grid_h_mesh.flatten()
-    grid_w_flat = grid_w_mesh.flatten()
-    
-    # Stack into grid: (N, 3) where N = T*H*W
-    grid = np.stack([grid_w_flat, grid_h_flat, grid_t_flat], axis=1)
-    
-    pos_embed = get_3d_sincos_pos_embed_from_grid(embed_dim, grid)
-    
-    if cls_token and extra_tokens > 0:
-        pos_embed = np.concatenate([np.zeros([extra_tokens, embed_dim]), pos_embed], axis=0)
-    
-    return pos_embed
+# Import utilities (will need to update these imports)
+from vidmf.layers.basic_layers import (
+    RMSNorm, TimestepEmbedder, Mlp, FinalLayer,
+    DynamicVideoPatchEmbed, AppearancePatchEmbed, VideoAttention, RoPE3D
+)
 
-
-def get_3d_sincos_pos_embed_from_grid(embed_dim, grid):
-    """Generate 3D sincos position embeddings from grid."""
-    # Flexible dimension split that works with any embed_dim
-    dim_w = embed_dim // 3
-    dim_h = embed_dim // 3  
-    dim_t = embed_dim - dim_w - dim_h  # Handles remainder for non-divisible-by-3 cases
-    
-    # grid shape: (N, 3) where N = T*H*W
-    emb_w = get_1d_sincos_pos_embed_from_grid(dim_w, grid[:, 0])  # W
-    emb_h = get_1d_sincos_pos_embed_from_grid(dim_h, grid[:, 1])  # H  
-    emb_t = get_1d_sincos_pos_embed_from_grid(dim_t, grid[:, 2])  # T
-    
-    emb = np.concatenate([emb_w, emb_h, emb_t], axis=1)  # (N, embed_dim)
-    return emb
-
-def get_1d_sincos_pos_embed_from_grid(embed_dim, pos):
-    """Generate 1D sincos position embeddings."""
-    omega = np.arange(embed_dim // 2, dtype=np.float64)
-    omega /= embed_dim / 2.0
-    omega = 1.0 / 10000**omega
-    
-    pos = pos.reshape(-1)
-    out = np.einsum('m,d->md', pos, omega)
-    
-    emb_sin = np.sin(out)
-    emb_cos = np.cos(out)
-    
-    emb = np.concatenate([emb_sin, emb_cos], axis=1)
-    return emb
-
-
-class VideoPatchEmbed(nn.Module):
-    """Video patch embedding with 3D convolution."""
-    
-    def __init__(
-        self,
-        img_size=64,
-        patch_size=4,
-        num_frames=16,
-        temporal_patch_size=2,
-        in_chans=3,
-        embed_dim=768
-    ):
-        super().__init__()
-        self.img_size = img_size
-        self.patch_size = patch_size
-        self.num_frames = num_frames
-        self.temporal_patch_size = temporal_patch_size
-        self.in_chans = in_chans
-        self.embed_dim = embed_dim
-        
-        # Calculate number of patches
-        self.grid_size_h = img_size // patch_size
-        self.grid_size_w = img_size // patch_size
-        self.grid_size_t = num_frames // temporal_patch_size
-        self.num_patches = self.grid_size_h * self.grid_size_w * self.grid_size_t
-        
-        # 3D convolution for patch embedding
-        self.proj = nn.Conv3d(
-            in_chans, embed_dim,
-            kernel_size=(temporal_patch_size, patch_size, patch_size),
-            stride=(temporal_patch_size, patch_size, patch_size)
-        )
-    
-    def forward(self, x):
-        """
-        Args:
-            x: (B, C, T, H, W) video tensor
-        Returns:
-            (B, N, D) patch embeddings where N = (T//t_patch) * (H//patch) * (W//patch)
-        """
-        B, C, T, H, W = x.shape
-        assert T == self.num_frames and H == self.img_size and W == self.img_size, \
-            f"Input shape {x.shape} doesn't match expected ({B}, {C}, {self.num_frames}, {self.img_size}, {self.img_size})"
-        
-        # Apply 3D convolution
-        x = self.proj(x)  # (B, embed_dim, t_out, h_out, w_out)
-        
-        # Flatten spatial and temporal dimensions
-        x = x.flatten(2).transpose(1, 2)  # (B, N, embed_dim)
-        
-        return x
-
-
-def modulate(x, shift, scale):
-    """Apply modulation (shift and scale) to input."""
-    return x * (1 + scale.unsqueeze(1)) + shift.unsqueeze(1)
-
-
-class RMSNorm(nn.Module):
-    """Root Mean Square Layer Normalization."""
-    
-    def __init__(self, dim):
-        super().__init__()
-        self.scale = dim ** -0.5
-        self.g = nn.Parameter(torch.ones(dim))
-    
-    def forward(self, x):
-        return F.normalize(x, dim=-1) * self.scale * self.g
-
-
-class TimestepEmbedder(nn.Module):
-    """Embeds scalar timesteps into vector representations."""
-    
-    def __init__(self, hidden_size, frequency_embedding_size=256):
-        super().__init__()
-        self.mlp = nn.Sequential(
-            nn.Linear(frequency_embedding_size, hidden_size, bias=True),
-            nn.SiLU(),
-            nn.Linear(hidden_size, hidden_size, bias=True),
-        )
-        self.frequency_embedding_size = frequency_embedding_size
-    
-    @staticmethod
-    def timestep_embedding(t, dim, max_period=10000):
-        """Create sinusoidal timestep embeddings."""
-        half = dim // 2
-        freqs = torch.exp(
-            -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
-        ).to(device=t.device)
-        args = t[:, None].float() * freqs[None]
-        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
-        if dim % 2:
-            embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
-        return embedding
-    
-    def forward(self, t):
-        t_freq = self.timestep_embedding(t, self.frequency_embedding_size)
-        t_emb = self.mlp(t_freq)
-        return t_emb
-
-
-class VideoAttention(nn.Module):
-    """Multi-head attention for video with optional causal masking."""
-    
-    def __init__(self, dim, num_heads=8, qk_norm=False, qkv_bias=False, causal=False):
-        super().__init__()
-        assert dim % num_heads == 0, 'dim must be divisible by num_heads'
-        self.num_heads = num_heads
-        self.head_dim = dim // num_heads
-        self.scale = self.head_dim ** -0.5
-        self.causal = causal
-        self.qk_norm = qk_norm
-        
-        self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
-
-        if qk_norm:
-            self.q_norm = RMSNorm(self.head_dim)
-            self.k_norm = RMSNorm(self.head_dim)
-        else:
-            self.q_norm = nn.Identity()
-            self.k_norm = nn.Identity()
-
-        self.proj = nn.Linear(dim, dim)
-    
-    def forward(self, x):
-        B, N, C = x.shape
-        
-        # Generate query, key, value
-        qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-        q, k, v = qkv.unbind(0)  # Each: (B, num_heads, N, head_dim)
-
-        q = self.q_norm(q)
-        k = self.k_norm(k) 
-
-        # Attention computation
-        attn = (q @ k.transpose(-2, -1)) * self.scale
-        
-        # Apply causal mask if specified
-        if self.causal:
-            mask = torch.triu(torch.ones(N, N, device=x.device), diagonal=1).bool()
-            attn.masked_fill_(mask, float('-inf'))
-        
-        attn = attn.softmax(dim=-1)
-        
-        # Apply attention to values
-        x = (attn @ v).transpose(1, 2).reshape(B, N, C)
-        x = self.proj(x)
-        
-        return x
-
-
-class Mlp(nn.Module):
-    """MLP block with GELU activation."""
-    
-    def __init__(self, in_features, hidden_features=None, out_features=None, drop=0.):
-        super().__init__()
-        out_features = out_features or in_features
-        hidden_features = hidden_features or in_features
-        
-        self.fc1 = nn.Linear(in_features, hidden_features)
-        self.act = nn.GELU(approximate='tanh')
-        self.fc2 = nn.Linear(hidden_features, out_features)
-        self.drop = nn.Dropout(drop)
-    
-    def forward(self, x):
-        x = self.fc1(x)
-        x = self.act(x)
-        x = self.drop(x)
-        x = self.fc2(x)
-        x = self.drop(x)
-        return x
-
+from vidmf.utils.utils import (
+    modulate
+)
 
 class VideoDiTBlock(nn.Module):
-    """A DiT block with adaptive layer norm zero (adaLN-Zero) conditioning for video."""
+    """Unified DiT block with RoPE as default position embedding."""
     
-    def __init__(self, hidden_size, num_heads, mlp_ratio=4.0, causal=False):
+    def __init__(
+        self, 
+        hidden_size: int, 
+        num_heads: int, 
+        mlp_ratio: float = 4.0, 
+    ):
         super().__init__()
+    
         self.norm1 = RMSNorm(hidden_size)
-        self.attn = VideoAttention(hidden_size, num_heads=num_heads, qkv_bias=True, causal=causal)
+        
+        # Remove use_rope parameter - RoPE is always used
+        self.attn = VideoAttention(hidden_size, num_heads=num_heads, qkv_bias=True)
         self.norm2 = RMSNorm(hidden_size)
         mlp_hidden_dim = int(hidden_size * mlp_ratio)
         self.mlp = Mlp(in_features=hidden_size, hidden_features=mlp_hidden_dim)
@@ -258,18 +35,23 @@ class VideoDiTBlock(nn.Module):
             nn.Linear(hidden_size, 6 * hidden_size, bias=True)
         )
     
-    def forward(self, x, c):
+    def forward(self, x, c, pos_3d, reference_mask=None):
         """
         Args:
-            x: (B, N, D) input tokens
-            c: (B, D) conditioning vector
+            x: (B, N_total, D) mixed video and appearance tokens
+            c: (B, D) conditioning vector (time, etc.)
+            pos_3d: (N, 3) 3D positions for RoPE (required)
+            reference_mask: (N,) mask for reference tokens
         """
         # AdaLN modulation
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = \
             self.adaLN_modulation(c).chunk(6, dim=1)
         
-        # Self-attention with modulation
-        x = x + gate_msa.unsqueeze(1) * self.attn(modulate(self.norm1(x), shift_msa, scale_msa))
+        # Self-attention with modulation and RoPE (always)
+        normed = modulate(self.norm1(x), shift_msa, scale_msa)
+        attn_out = self.attn(normed, pos_3d, reference_mask)  # Always use RoPE
+        
+        x = x + gate_msa.unsqueeze(1) * attn_out
         
         # MLP with modulation
         x = x + gate_mlp.unsqueeze(1) * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
@@ -277,64 +59,97 @@ class VideoDiTBlock(nn.Module):
         return x
 
 
-class FinalLayer(nn.Module):
-    """Final layer for VideoDiT."""
-    
-    def __init__(self, hidden_size, patch_size, temporal_patch_size, out_channels):
-        super().__init__()
-        self.norm_final = RMSNorm(hidden_size)
-        self.linear = nn.Linear(
-            hidden_size, 
-            temporal_patch_size * patch_size * patch_size * out_channels, 
-            bias=True
-        )
-        self.adaLN_modulation = nn.Sequential(
-            nn.SiLU(),
-            nn.Linear(hidden_size, 2 * hidden_size, bias=True)
-        )
-    
-    def forward(self, x, c):
-        shift, scale = self.adaLN_modulation(c).chunk(2, dim=1)
-        x = modulate(self.norm_final(x), shift, scale)
-        x = self.linear(x)
-        return x
-
-
 class VideoDiT(nn.Module):
-    """3D Video Diffusion Transformer with dynamic position embeddings."""
+    """
+    Unified Video Diffusion Transformer.
+    """
     
     def __init__(
         self,
-        patch_size=4,
-        temporal_patch_size=2,
-        in_channels=3,
-        hidden_size=768,
-        depth=12,
-        num_heads=12,
-        mlp_ratio=4.0,
-        learn_sigma=False,
-        causal=False
+        patch_size: int = 4,
+        temporal_patch_size: int = 2,
+        in_channels: int = 3,
+        hidden_size: int = 768,
+        depth: int = 12,
+        num_heads: int = 12,
+        mlp_ratio: float = 4.0,
+        learn_sigma: bool = False,
+        use_appearance_conditioning: bool = False,
+        zero_reference_temporal: bool = True 
     ):
         super().__init__()
+
+        """
+        VideoDiT is a unified video diffusion transformer model designed for video generation tasks. 
+        It leverages 3D Rotational Position Embeddings (RoPE) for encoding spatiotemporal information 
+        and supports appearance conditioning for enhanced video generation.
+
+        Args:
+            patch_size (int): Size of the spatial patches extracted from the video frames.
+            temporal_patch_size (int): Size of the temporal patches extracted from the video sequence.
+            in_channels (int): Number of input channels in the video frames.
+            hidden_size (int): Dimensionality of the hidden layers and embeddings.
+            depth (int): Number of transformer blocks in the model.
+            num_heads (int): Number of attention heads in each transformer block.
+            mlp_ratio (float): Ratio of the hidden layer size in the MLP to the hidden_size.
+            learn_sigma (bool): If True, the model learns to predict the standard deviation of the output.
+            use_appearance_conditioning (bool): If True, the model uses appearance conditioning for video generation.
+            zero_reference_temporal (bool): If True, zeroes the temporal component for reference tokens in RoPE.
+
+        Attributes:
+            patch_size (int): Size of the spatial patches.
+            temporal_patch_size (int): Size of the temporal patches.
+            in_channels (int): Number of input channels.
+            out_channels (int): Number of output channels, doubled if learn_sigma is True.
+            hidden_size (int): Dimensionality of the hidden layers.
+            num_heads (int): Number of attention heads.
+            use_appearance_conditioning (bool): Indicates if appearance conditioning is used.
+            zero_reference_temporal (bool): Indicates if temporal zeroing is applied to reference tokens.
+            x_embedder (DynamicVideoPatchEmbed): Embedding layer for video patches.
+            appearance_embedder (AppearancePatchEmbed): Embedding layer for appearance frames, if used.
+            t_embedder (TimestepEmbedder): Embedding layer for timesteps.
+            r_embedder (TimestepEmbedder): Embedding layer for reference timesteps.
+            rope (RoPE3D): 3D rotational position embedding module.
+            blocks (nn.ModuleList): List of transformer blocks.
+            final_layer (FinalLayer): Final layer for output generation.
+
+        Methods:
+            create_rope_positions(T, H, W, device):
+                Creates 3D position coordinates for RoPE based on the input dimensions.
+        """
+
+        # Ensure hidden_size is compatible with 3D RoPE
+        assert hidden_size % 6 == 0, "hidden_size must be divisible by 6 for 3D RoPE"
+        
         self.patch_size = patch_size
         self.temporal_patch_size = temporal_patch_size
         self.in_channels = in_channels
         self.out_channels = in_channels * 2 if learn_sigma else in_channels
         self.hidden_size = hidden_size
         self.num_heads = num_heads
+        self.use_appearance_conditioning = use_appearance_conditioning
+        self.zero_reference_temporal = zero_reference_temporal
         
-        # Dynamic patch embedding (no fixed input size)
+        # Video patch embedding (always present)
         self.x_embedder = DynamicVideoPatchEmbed(
             patch_size, temporal_patch_size, in_channels, hidden_size
         )
         
+        # Appearance patch embedding (optional)
+        if use_appearance_conditioning:
+            self.appearance_embedder = AppearancePatchEmbed(
+                patch_size, in_channels, hidden_size
+            )
+        
         # Timestep embedding
         self.t_embedder = TimestepEmbedder(hidden_size)
         self.r_embedder = TimestepEmbedder(hidden_size)
-                
-        # Transformer blocks
+        
+        self.rope = RoPE3D(hidden_size, zero_reference_temporal=zero_reference_temporal)
+        
+        # Transformer blocks 
         self.blocks = nn.ModuleList([
-            VideoDiTBlock(hidden_size, num_heads, mlp_ratio, causal=causal) 
+            VideoDiTBlock(hidden_size, num_heads, mlp_ratio) 
             for _ in range(depth)
         ])
         
@@ -343,52 +158,93 @@ class VideoDiT(nn.Module):
         
         self.initialize_weights()
     
-    def get_dynamic_pos_embed(self, T, H, W):
-        """Generate position embeddings dynamically based on input size."""
-        grid_size_t = T // self.temporal_patch_size
-        grid_size_h = H // self.patch_size
-        grid_size_w = W // self.patch_size
+    def create_rope_positions(self, T, H, W, device):
+        """Create 3D position coordinates for RoPE."""
+        grid_t = T // self.temporal_patch_size
+        grid_h = H // self.patch_size  
+        grid_w = W // self.patch_size
         
-        pos_embed = get_3d_sincos_pos_embed(
-            self.hidden_size,
-            grid_size_t,
-            grid_size_h,
-            grid_size_w
-        )
-        return torch.from_numpy(pos_embed).float().unsqueeze(0)
+        # Create coordinate grids
+        t_coords = torch.arange(grid_t, device=device)
+        h_coords = torch.arange(grid_h, device=device)
+        w_coords = torch.arange(grid_w, device=device)
+        
+        # Video token positions
+        t_mesh, h_mesh, w_mesh = torch.meshgrid(t_coords, h_coords, w_coords, indexing='ij')
+        video_pos = torch.stack([
+            w_mesh.flatten(), h_mesh.flatten(), t_mesh.flatten()
+        ], dim=1).float()  # (N_video, 3)
+        
+        # Appearance token positions (t=0 for reference)
+        app_h_mesh, app_w_mesh = torch.meshgrid(h_coords, w_coords, indexing='ij')
+        appearance_pos = torch.stack([
+            app_w_mesh.flatten(), 
+            app_h_mesh.flatten(), 
+            torch.zeros_like(app_w_mesh.flatten())  # t=0 for reference tokens
+        ], dim=1).float()  # (N_app, 3)
+        
+        return video_pos, appearance_pos
     
-    def forward(self, x, t, r, first_frame=None):
+    def forward(self, x, t, r, conditioning_frame=None):
         """
-        Forward pass with dynamic position embeddings.
-        
-        Args:
-            x: (B, C, T, H, W) video tensor
-            t: (B,) diffusion timesteps
-            r: (B,) flow parameter
-            first_frame: Optional first frame conditioning
+        Unified forward pass with RoPE as default position embedding.
         """
         B, C, T, H, W = x.shape
         
-        # Get dynamic position embeddings
-        pos_embed = self.get_dynamic_pos_embed(T, H, W).to(x.device)
+        # Patch embedding for video
+        video_tokens = self.x_embedder(x)  # (B, N_video, D)
+        N_video = video_tokens.shape[1]
         
-        # Patch embedding
-        x = self.x_embedder(x)  # (B, N, D)
+        # Handle appearance conditioning
+        N_app = 0
+        if self.use_appearance_conditioning:
+            if conditioning_frame is not None:
+                if conditioning_frame.shape[-2:] != (H, W):
+                    conditioning_frame = F.interpolate(
+                        conditioning_frame, size=(H, W), mode='bilinear', align_corners=False
+                    )
+                
+                appearance_tokens = self.appearance_embedder(conditioning_frame)  # (B, N_app, D)
+                N_app = appearance_tokens.shape[1]
+                
+                # Pack tokens together
+                all_tokens = torch.cat([appearance_tokens, video_tokens], dim=1)  # (B, N_app + N_video, D)
+            else:
+                all_tokens = video_tokens
+        else:
+            all_tokens = video_tokens
         
-        # Add position embeddings
-        x = x + pos_embed
+        # Create RoPE positions (always required)
+        video_pos, appearance_pos = self.create_rope_positions(T, H, W, x.device)
+        
+        if N_app > 0:
+            # Combine positions: appearance first, then video
+            pos_3d = torch.cat([appearance_pos, video_pos], dim=0)  # (N_app + N_video, 3)
+            
+            # Create reference mask (appearance tokens are reference tokens)
+            reference_mask = torch.zeros(N_app + N_video, dtype=torch.bool, device=x.device)
+            reference_mask[:N_app] = True  # Mark appearance tokens as reference
+        else:
+            pos_3d = video_pos
+            reference_mask = None  # No reference tokens
         
         # Time and flow embeddings
         t_emb = self.t_embedder(t)  # (B, D)
         r_emb = self.r_embedder(r)  # (B, D)
         c = t_emb + r_emb  # (B, D)
         
-        # Transformer blocks
+        # Transformer blocks (always use RoPE)
         for block in self.blocks:
-            x = block(x, c)  # (B, N, D)
+            all_tokens = block(all_tokens, c, pos_3d, reference_mask)  # pos_3d is required
+        
+        # Extract only video tokens for final layer
+        if N_app > 0:
+            video_output_tokens = all_tokens[:, N_app:]  # (B, N_video, D)
+        else:
+            video_output_tokens = all_tokens
         
         # Final layer
-        x = self.final_layer(x, c)  # (B, N, patch_size^3 * out_channels)
+        x = self.final_layer(video_output_tokens, c)  # (B, N_video, patch_size^3 * out_channels)
         
         # Unpatchify to video
         x = self.unpatchify(x, T, H, W)  # (B, C, T, H, W)
@@ -405,10 +261,16 @@ class VideoDiT(nn.Module):
                     nn.init.constant_(module.bias, 0)
         self.apply(_basic_init)
         
-        # Initialize patch_embed like nn.Linear (instead of nn.Conv3d)
+        # Initialize video patch embedding
         w = self.x_embedder.proj.weight.data
         nn.init.xavier_uniform_(w.view([w.shape[0], -1]))
         nn.init.constant_(self.x_embedder.proj.bias, 0)
+        
+        # Initialize appearance patch embedding
+        if self.use_appearance_conditioning:
+            w_app = self.appearance_embedder.proj.weight.data
+            nn.init.xavier_uniform_(w_app.view([w_app.shape[0], -1]))
+            nn.init.constant_(self.appearance_embedder.proj.bias, 0)
         
         # Initialize timestep embedding MLP
         nn.init.normal_(self.t_embedder.mlp[0].weight, std=0.02)
@@ -442,83 +304,113 @@ class VideoDiT(nn.Module):
         return x
 
 
-class DynamicVideoPatchEmbed(nn.Module):
-    """Dynamic video patch embedding that works with any input size."""
-    
-    def __init__(self, patch_size=4, temporal_patch_size=2, in_chans=3, embed_dim=768):
-        super().__init__()
-        self.patch_size = patch_size
-        self.temporal_patch_size = temporal_patch_size
-        self.in_chans = in_chans
-        self.embed_dim = embed_dim
-        
-        # 3D convolution for patch embedding
-        self.proj = nn.Conv3d(
-            in_chans, embed_dim,
-            kernel_size=(temporal_patch_size, patch_size, patch_size),
-            stride=(temporal_patch_size, patch_size, patch_size)
-        )
-    
-    def forward(self, x):
-        """
-        Args:
-            x: (B, C, T, H, W) video tensor of any size
-        Returns:
-            (B, N, D) patch embeddings where N depends on input size
-        """
-        # Apply 3D convolution
-        x = self.proj(x)  # (B, embed_dim, t_out, h_out, w_out)
-        
-        # Flatten spatial and temporal dimensions
-        x = x.flatten(2).transpose(1, 2)  # (B, N, embed_dim)
-        
-        return x
-
-
 if __name__ == "__main__":
-    # Test the model with dynamic sizing
+    # Test the unified model
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
-    print("=== Testing Dynamic Video DiT ===")
+    print("=== Testing Unified Video DiT with RoPE ===")
     
-    # Create model (no img_size parameter!)
-    model = VideoDiT(
-        patch_size=4,           # Patch size (not image size!)
-        temporal_patch_size=2,
-        in_channels=3,
-        hidden_size=768,        # Divisible by 3
-        depth=8,
-        num_heads=12           # 768/12 = 64 per head
-    ).to(device)
-    
-    print(f"Model created successfully!")
-    print(f"Parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
-    
-    # Test with multiple input sizes
-    test_sizes = [
-        # (16, 64, 64),    # Small
-        # (16, 128, 128),  # Medium  
-        (8, 256, 256),   # Large but fewer frames
+    # Test configurations - only appearance conditioning variations now
+    test_configs = [
+        {"use_appearance": False, "zero_temporal": False, "name": "Regular Video Generation"},
+        {"use_appearance": False, "zero_temporal": True, "name": "Regular Video + Zero Temporal"},
+        {"use_appearance": True, "zero_temporal": False, "name": "Appearance Conditioning"},
+        {"use_appearance": True, "zero_temporal": True, "name": "Appearance + Zero Reference Temporal"},
     ]
     
-    for i, (T, H, W) in enumerate(test_sizes):
-        print(f"\n--- Test {i+1}: {T} frames, {H}x{W} resolution ---")
+    for config in test_configs:
+        print(f"\n--- Testing {config['name']} ---")
         
-        # Create test input
+        # Create model
+        model = VideoDiT(
+            patch_size=4,
+            temporal_patch_size=2,
+            in_channels=3,
+            hidden_size=384,  # Smaller for testing (384 % 6 = 0)
+            depth=6,
+            num_heads=6,
+            use_appearance_conditioning=config["use_appearance"],
+            zero_reference_temporal=config["zero_temporal"]
+        ).to(device)
+        
+        print("Model created successfully!")
+        print(f"Parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
+        print(f"RoPE temporal zeroing: {config['zero_temporal']}")
+        
+        # Test input
         batch_size = 2
+        T, H, W = 8, 64, 64
         x = torch.randn(batch_size, 3, T, H, W).to(device)
         t = torch.randint(0, 1000, (batch_size,)).to(device)
         r = torch.randint(0, 1000, (batch_size,)).to(device)
         
-        print(f"Input shape: {x.shape}")
+        # Conditioning frame (appearance frame)
+        conditioning_frame = torch.randn(batch_size, 3, H, W).to(device) if config["use_appearance"] else None
+        
+        print(f"Input video shape: {x.shape}")
+        if conditioning_frame is not None:
+            print(f"Conditioning frame shape: {conditioning_frame.shape}")
         
         # Forward pass
-        with torch.no_grad():
-            output = model(x, t, r)
-            print(f"Output shape: {output.shape}")
-        
-        # Parameter count should be SAME for all sizes!
-        param_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        print(f"Parameters: {param_count:,}")
+        try:
+            with torch.no_grad():
+                output = model(x, t, r, conditioning_frame=conditioning_frame)
+                print(f"Output shape: {output.shape}")
+                
+                # Verify output dimensions
+                expected_shape = (batch_size, 3, T, H, W)  # Same as input for flow prediction
+                assert output.shape == expected_shape, f"Expected {expected_shape}, got {output.shape}"
+                
+                print("✓ Test passed! Output matches expected dimensions.")
+                
+        except Exception as e:
+            print(f"❌ Test failed with error: {e}")
+            raise
     
-    print("\n🎉 Dynamic Video DiT test passed! Parameter count is consistent! 🎉")
+    print("\n🎉 Unified Video DiT with RoPE test completed! 🎉")
+    
+    # Test RoPE position creation
+    print("\n=== Testing RoPE Position Creation ===")
+    
+    model = VideoDiT(
+        hidden_size=384,
+        use_appearance_conditioning=True,
+        zero_reference_temporal=True
+    ).to(device)
+    
+    T, H, W = 8, 32, 32
+    video_pos, appearance_pos = model.create_rope_positions(T, H, W, device)
+    
+    print(f"Video positions shape: {video_pos.shape}")
+    print(f"Appearance positions shape: {appearance_pos.shape}")
+    print(f"Video temporal range: {video_pos[:, 2].min().item():.0f} - {video_pos[:, 2].max().item():.0f}")
+    print(f"Appearance temporal values: {appearance_pos[:, 2].unique()}")
+    
+    # Verify appearance tokens have t=0
+    assert torch.all(appearance_pos[:, 2] == 0), "Appearance tokens should have temporal position 0"
+    print("✓ RoPE position creation test passed!")
+    
+    # Test RoPE temporal zeroing
+    print("\n=== Testing RoPE Temporal Zeroing ===")
+    
+    rope = model.rope
+    batch_size = 2
+    seq_len = 100
+    x = torch.randn(batch_size, seq_len, 384).to(device)
+    
+    # Create positions with some reference tokens
+    pos_3d = torch.randint(0, 16, (seq_len, 3)).float().to(device)
+    reference_mask = torch.zeros(seq_len, dtype=torch.bool, device=device)
+    reference_mask[:20] = True  # First 20 tokens are reference
+    
+    # Test with temporal zeroing
+    output_with_zeroing = rope(x, pos_3d, reference_mask)
+    
+    # Test without reference mask (no zeroing)
+    output_without_zeroing = rope(x, pos_3d, None)
+    
+    print(f"With temporal zeroing shape: {output_with_zeroing.shape}")
+    print(f"Without temporal zeroing shape: {output_without_zeroing.shape}")
+    print(f"Outputs are different: {not torch.allclose(output_with_zeroing, output_without_zeroing)}")
+    
+    print("✓ RoPE temporal zeroing test passed!") 

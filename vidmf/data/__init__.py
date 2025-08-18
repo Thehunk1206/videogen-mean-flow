@@ -4,9 +4,9 @@ Video Data Loading and Processing
 Contains dataset and data loading utilities.
 """
 
-from .video_dataset import VideoDataset, create_video_dataloader
+from vidmf.data.video_dataset import VideoDataset, create_dataloader
 
 __all__ = [
     "VideoDataset", 
-    "create_video_dataloader",
+    "create_dataloader",
 ]
