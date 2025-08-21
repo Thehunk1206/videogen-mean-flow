@@ -107,3 +107,16 @@ def modulate(x, shift, scale):
 
 # ==================== Basic Building Blocks ====================
 
+def stopgrad(x):
+    """Stop gradient computation."""
+    return x.detach()
+
+
+def adaptive_l2_loss(error, gamma=0.5, c=1e-3):
+    """Adaptive L2 loss function."""
+    # For video: error shape is (B, C, T, H, W)
+    delta_sq = torch.mean(error**2, dim=(1, 2, 3, 4), keepdim=False)  # (B,)
+    p = 1.0 - gamma
+    w = 1.0 / (delta_sq + c).pow(p)
+    loss = delta_sq
+    return (stopgrad(w) * loss).mean()
