@@ -191,6 +191,25 @@ class VideoDiT(nn.Module):
         """
         B, C, T, H, W = x.shape
         
+        # Validate input dimensions are divisible by patch sizes
+        if T % self.temporal_patch_size != 0:
+            raise ValueError(
+                f"Input temporal dimension T={T} is not divisible by temporal_patch_size={self.temporal_patch_size}. "
+                f"Please use T that is a multiple of {self.temporal_patch_size}."
+            )
+        
+        if H % self.patch_size != 0:
+            raise ValueError(
+                f"Input height H={H} is not divisible by patch_size={self.patch_size}. "
+                f"Please use H that is a multiple of {self.patch_size}."
+            )
+        
+        if W % self.patch_size != 0:
+            raise ValueError(
+                f"Input width W={W} is not divisible by patch_size={self.patch_size}. "
+                f"Please use W that is a multiple of {self.patch_size}."
+            )
+        
         # Patch embedding for video
         video_tokens = self.x_embedder(x)  # (B, N_video, D)
         N_video = video_tokens.shape[1]
@@ -339,7 +358,7 @@ if __name__ == "__main__":
         
         # Test input
         batch_size = 2
-        T, H, W = 8, 64, 64
+        T, H, W = 8, 134, 240
         x = torch.randn(batch_size, 3, T, H, W).to(device)
         t = torch.randint(0, 1000, (batch_size,)).to(device)
         r = torch.randint(0, 1000, (batch_size,)).to(device)
