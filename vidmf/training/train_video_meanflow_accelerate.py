@@ -381,6 +381,27 @@ def main():
     parser.add_argument("--cfg_scale", type=float, default=2.0,
                         help="Classifier-free guidance scale")
     
+    # Add improved CFG arguments:
+    parser.add_argument("--cfg_omega", type=float, default=0.5,
+                        help="CFG omega weight for sample conditional v_t")
+    parser.add_argument("--cfg_kappa", type=float, default=0.3, 
+                        help="CFG kappa weight for conditional output")
+    parser.add_argument("--cfg_drop_prob", type=float, default=0.1,
+                        help="Probability of dropping conditioning in CFG training")
+    parser.add_argument("--use_improved_cfg", action="store_true",
+                        help="Enable improved CFG training from MeanFlow paper")
+    
+    # Time sampling arguments
+    parser.add_argument("--time_sampler", type=str, default="logit_normal", 
+                        choices=["uniform", "logit_normal"],
+                        help="Time sampling method")
+    parser.add_argument("--time_mu", type=float, default=-0.4,
+                        help="Mean for logit normal time distribution")
+    parser.add_argument("--time_sigma", type=float, default=1.0,
+                        help="Standard deviation for logit normal time distribution")
+    parser.add_argument("--ratio_r_not_equal_t", type=float, default=0.5,
+                        help="Proportion of samples where r != t")
+    
     # Logging and saving
     parser.add_argument("--experiment_name", type=str, default="video_meanflow_accelerate",
                         help="Experiment name")
@@ -492,10 +513,15 @@ def main():
     # Create MeanFlow
     video_flow = VideoMeanFlow(
         normalizer=["minmax", None, None],
-        flow_ratio=0.5,
-        time_dist=["lognorm", -0.4, 1.0],
+        time_sampler=args.time_sampler,
+        time_mu=args.time_mu,
+        time_sigma=args.time_sigma,
+        ratio_r_not_equal_t=args.ratio_r_not_equal_t,
         use_first_frame_conditioning=args.use_first_frame_conditioning,
-        cfg_scale=args.cfg_scale  # NEW: Use configurable CFG scale
+        cfg_omega=args.cfg_omega,
+        cfg_kappa=args.cfg_kappa,
+        cfg_drop_prob=args.cfg_drop_prob,
+        use_improved_cfg=args.use_improved_cfg
     )
     
     # Create optimizer
