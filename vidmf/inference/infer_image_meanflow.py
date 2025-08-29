@@ -13,8 +13,8 @@ from timm.models.vision_transformer import PatchEmbed, Mlp, Attention
 from torchvision.utils import save_image
 
 # =================================================================================
-# NOTE: The classes below (Normalizer, MeanFlow, DiT components, MFDiT) are 
-# duplicated from the training script. Consider refactoring to import from 
+# NOTE: The classes below (Normalizer, MeanFlow, DiT components, MFDiT) are
+# duplicated from the training script. Consider refactoring to import from
 # vidmf.models instead to maintain consistency and avoid code duplication.
 # =================================================================================
 

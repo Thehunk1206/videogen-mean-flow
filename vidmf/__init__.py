@@ -11,7 +11,7 @@ from vidmf.data.video_dataset import VideoDataset, create_dataloader
 __version__ = "0.1.0"
 __all__ = [
     "VideoDiT",
-    "VideoMeanFlow", 
+    "VideoMeanFlow",
     "VideoDataset",
     "create_dataloader",
 ]

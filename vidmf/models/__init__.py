@@ -11,7 +11,7 @@ from ..utils import utils
 
 __all__ = [
     "VideoDiT",
-    "VideoDiTOriginal", 
+    "VideoDiTOriginal",
     "VideoMeanFlow",
     "utils",
 ]

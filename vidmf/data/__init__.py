@@ -7,6 +7,6 @@ Contains dataset and data loading utilities.
 from vidmf.data.video_dataset import VideoDataset, create_dataloader
 
 __all__ = [
-    "VideoDataset", 
+    "VideoDataset",
     "create_dataloader",
 ]
