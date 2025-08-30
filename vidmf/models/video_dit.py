@@ -2,8 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
-import numpy as np
-from typing import Optional
+
 
 # Import utilities (will need to update these imports)
 from vidmf.layers.basic_layers import (
@@ -14,7 +13,6 @@ from vidmf.layers.basic_layers import (
     DynamicVideoPatchEmbed,
     AppearancePatchEmbed,
     VideoAttention,
-    RoPE3D,
 )
 
 from vidmf.utils.utils import modulate
@@ -28,13 +26,12 @@ class VideoDiTBlock(nn.Module):
         hidden_size: int,
         num_heads: int,
         mlp_ratio: float = 4.0,
+        zero_reference_temporal: bool = True,
     ):
         super().__init__()
 
         self.norm1 = RMSNorm(hidden_size)
-
-        # Remove use_rope parameter - RoPE is always used
-        self.attn = VideoAttention(hidden_size, num_heads=num_heads, qkv_bias=True)
+        self.attn = VideoAttention(hidden_size, num_heads=num_heads, qkv_bias=True, zero_reference_temporal=zero_reference_temporal)
         self.norm2 = RMSNorm(hidden_size)
         mlp_hidden_dim = int(hidden_size * mlp_ratio)
         self.mlp = Mlp(in_features=hidden_size, hidden_features=mlp_hidden_dim)
@@ -149,7 +146,7 @@ class VideoDiT(nn.Module):
         )
 
         # Appearance patch embedding (optional)
-        if use_appearance_conditioning:
+        if self.use_appearance_conditioning:
             self.appearance_embedder = AppearancePatchEmbed(
                 patch_size, in_channels, hidden_size
             )
@@ -158,11 +155,10 @@ class VideoDiT(nn.Module):
         self.t_embedder = TimestepEmbedder(hidden_size)
         self.r_embedder = TimestepEmbedder(hidden_size)
 
-        self.rope = RoPE3D(hidden_size, zero_reference_temporal=zero_reference_temporal)
 
         # Transformer blocks
         self.blocks = nn.ModuleList(
-            [VideoDiTBlock(hidden_size, num_heads, mlp_ratio) for _ in range(depth)]
+            [VideoDiTBlock(hidden_size, num_heads, mlp_ratio, zero_reference_temporal) for _ in range(depth)]
         )
 
         # Final layer
@@ -500,13 +496,14 @@ if __name__ == "__main__":
         hidden_size=384, use_appearance_conditioning=True, zero_reference_temporal=True
     ).to(device)
 
-    T, H, W = 8, 32, 32
+    T, H, W = 30, 32, 32
     video_pos, appearance_pos = model.create_rope_positions(T, H, W, device)
 
     print(f"Video positions shape: {video_pos.shape}")
     print(f"Appearance positions shape: {appearance_pos.shape}")
     print(
-        f"Video temporal range: {video_pos[:, 2].min().item():.0f} - {video_pos[:, 2].max().item():.0f}"
+        f"Video temporal range: {video_pos[:, 2].min().item():.0f} - {video_pos[:, 2].max().item():.0f}\n"
+        f"Video spatial range: {video_pos[:, :1].min().item():.0f} - {video_pos[:, :1].max().item():.0f}"
     )
     print(f"Appearance temporal values: {appearance_pos[:, 2].unique()}")
 
@@ -519,7 +516,11 @@ if __name__ == "__main__":
     # Test RoPE temporal zeroing
     print("\n=== Testing RoPE Temporal Zeroing ===")
 
-    rope = model.rope
+    # RoPE is a submodule of VideoDiTBlock, not VideoDiT
+    # We'll instantiate a VideoDiTBlock and access its .attn.rope
+    block = VideoDiTBlock(hidden_size=384, num_heads=6, zero_reference_temporal=True).to(device)
+    rope = block.attn.rope
+
     batch_size = 2
     seq_len = 100
     x = torch.randn(batch_size, seq_len, 384).to(device)
@@ -529,11 +530,18 @@ if __name__ == "__main__":
     reference_mask = torch.zeros(seq_len, dtype=torch.bool, device=device)
     reference_mask[:20] = True  # First 20 tokens are reference
 
+    # The RoPE module expects q, k, pos_3d, reference_mask
+    # We'll use x as both q and k for this test
+    q = x.unsqueeze(1)  # (B, 1, N, D)
+    k = x.unsqueeze(1)  # (B, 1, N, D)
+
     # Test with temporal zeroing
-    output_with_zeroing = rope(x, pos_3d, reference_mask)
+    q_rot_zero, k_rot_zero = rope.apply_to_qk(q, k, pos_3d, reference_mask)
+    output_with_zeroing = q_rot_zero
 
     # Test without reference mask (no zeroing)
-    output_without_zeroing = rope(x, pos_3d, None)
+    q_rot_nozero, k_rot_nozero = rope.apply_to_qk(q, k, pos_3d, None)
+    output_without_zeroing = q_rot_nozero
 
     print(f"With temporal zeroing shape: {output_with_zeroing.shape}")
     print(f"Without temporal zeroing shape: {output_without_zeroing.shape}")

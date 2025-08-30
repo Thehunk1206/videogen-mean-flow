@@ -328,71 +328,16 @@ class RoPE3D(nn.Module):
         cos_all = cos_all.unsqueeze(0).expand(B, -1, -1, -1)  # (B, H, N, D_head)
         sin_all = sin_all.unsqueeze(0).expand(B, -1, -1, -1)  # (B, H, N, D_head)
 
-        # Apply rotary position embedding
-        q_rot = q * cos_all + rotate_half(q) * sin_all
-        k_rot = k * cos_all + rotate_half(k) * sin_all
+        # Apply rotary position embedding using helper function
+        q_rot, k_rot = apply_rotary_pos_emb(q, k, cos_all, sin_all)
 
         return q_rot, k_rot
-
-
-# class VideoAttentionWithRoPE(nn.Module):
-#     """
-#     Multi-head attention for video with proper RoPE integration.
-#     """
-
-#     def __init__(self, dim, num_heads=8, qkv_bias=False, causal=False, use_rope=True):
-#         super().__init__()
-#         assert dim % num_heads == 0, 'dim must be divisible by num_heads'
-#         self.num_heads = num_heads
-#         self.head_dim = dim // num_heads
-#         self.scale = self.head_dim ** -0.5
-#         self.causal = causal
-#         self.use_rope = use_rope
-
-#         self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
-#         self.proj = nn.Linear(dim, dim)
-
-#         if use_rope:
-#             self.rope = RoPE3D(dim, zero_reference_temporal=True)
-
-#     def forward(self, x, pos_3d=None, reference_mask=None):
-#         """
-#         Args:
-#             x: (B, N, C) input tokens
-#             pos_3d: (N, 3) 3D positions for RoPE
-#             reference_mask: (N,) mask for reference tokens
-#         """
-#         B, N, C = x.shape
-
-#         # Generate query, key, value
-#         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-#         q, k, v = qkv.unbind(0)  # Each: (B, num_heads, N, head_dim)
-
-#         # Apply RoPE if enabled
-#         if self.use_rope and pos_3d is not None:
-#             q, k = self.rope.apply_to_qk(q, k, pos_3d, reference_mask)
-
-#         # Attention computation
-#         attn = (q @ k.transpose(-2, -1)) * self.scale
-
-#         # Apply causal mask if specified
-#         if self.causal:
-#             mask = torch.triu(torch.ones(N, N, device=x.device), diagonal=1).bool()
-#             attn.masked_fill_(mask, float('-inf'))
-
-#         attn = attn.softmax(dim=-1)
-
-#         # Apply attention to values
-#         x = (attn @ v).transpose(1, 2).reshape(B, N, C)
-#         x = self.proj(x)
-
-#         return x
 
 
 class VideoAttention(nn.Module):
     """Multi-head attention for video with RoPE as default position embedding."""
 
-    def __init__(self, dim, num_heads=8, qk_norm=True, qkv_bias=False):
+    def __init__(self, dim, num_heads=8, qk_norm=True, qkv_bias=False, zero_reference_temporal=True):
         super().__init__()
         assert dim % num_heads == 0, "dim must be divisible by num_heads"
         self.num_heads = num_heads
@@ -412,7 +357,7 @@ class VideoAttention(nn.Module):
         self.proj = nn.Linear(dim, dim)
 
         # RoPE is always used
-        self.rope = RoPE3D(dim, zero_reference_temporal=True)
+        self.rope = RoPE3D(dim, zero_reference_temporal=zero_reference_temporal)
 
     def forward(self, x, pos_3d, reference_mask=None):
         """
