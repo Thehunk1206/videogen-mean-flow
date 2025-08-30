@@ -32,6 +32,7 @@ class VideoDataset(Dataset):
         return_first_frame: bool = False,
         augment: bool = True,
         horizontal_flip_prob: float = 0.5,
+        max_stride: int = 8,
     ):
         """
         Args:
@@ -43,6 +44,7 @@ class VideoDataset(Dataset):
             return_first_frame: Whether to return first frame separately for conditioning
             augment: Whether to apply data augmentation
             horizontal_flip_prob: Probability of horizontal flip augmentation
+            max_stride: Maximum stride to use for sampling
         """
         self.video_dir = Path(video_dir)
         self.num_frames = num_frames
@@ -50,7 +52,7 @@ class VideoDataset(Dataset):
         self.return_first_frame = return_first_frame
         self.augment = augment
         self.horizontal_flip_prob = horizontal_flip_prob
-
+        self.max_stride = max_stride
         # Set cache file path
         if cache_file is None:
             self.cache_file = self.video_dir / ".video_cache.json"
@@ -176,7 +178,7 @@ class VideoDataset(Dataset):
 
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         """
-        Load consecutive frames from a video.
+        Load frames from a video with random stride sampling.
 
         Returns:
             Dict containing:
@@ -184,6 +186,7 @@ class VideoDataset(Dataset):
                 - 'first_frame': First frame (3, H, W) if return_first_frame=True
                 - 'video_path': Path to the video file
                 - 'start_frame': Starting frame index
+                - 'stride': The stride used for sampling
         """
         video_info = self.valid_videos[idx]
         video_path = self.video_dir / video_info["path"]
@@ -192,12 +195,56 @@ class VideoDataset(Dataset):
             # Create decoder
             decoder = VideoDecoder(str(video_path))
 
-            # Random start frame (ensure we can get num_frames consecutive frames)
-            max_start = video_info["num_frames"] - self.num_frames
+            # Calculate maximum possible stride that allows us to get num_frames
+            # Last frame index would be: start_frame + (num_frames - 1) * stride
+            # This must be < video_info["num_frames"]
+            # In worst case, start_frame = 0, so max stride = (num_frames - 1) / (num_frames - 1) = 1
+            # In best case, we can use the full video: (num_frames - 1) / (num_frames - 1) = video_length / num_frames
+            max_possible_stride = (video_info["num_frames"] - 1) // (self.num_frames - 1)
+            max_possible_stride = max(1, max_possible_stride)  # At least stride of 1
+            
+            # Choose random stride up to our calculated maximum
+            desired_max_stride = min(self.max_stride, max_possible_stride)
+            stride = random.randint(1, desired_max_stride)
+
+            # Calculate the span needed for num_frames with this stride
+            frame_span = (self.num_frames - 1) * stride + 1
+
+            # Random start frame (ensure we can get num_frames with the chosen stride)
+            max_start = video_info["num_frames"] - frame_span
+            max_start = max(0, max_start)  # Ensure non-negative
             start_frame = random.randint(0, max_start)
 
-            # Get consecutive frame indices as Python list
-            frame_indices = list(range(start_frame, start_frame + self.num_frames))
+            # Get strided frame indices
+            frame_indices = list(range(start_frame, start_frame + frame_span, stride))
+            
+            # Ensure we have exactly num_frames and all indices are valid
+            frame_indices = frame_indices[:self.num_frames]
+            
+            # Safety check: ensure all frame indices are within bounds
+            max_frame_idx = max(frame_indices)
+            if max_frame_idx >= video_info["num_frames"]:
+                # Fallback to consecutive frames if stride sampling fails
+                logger.warning(f"Stride sampling failed for {video_path}, falling back to consecutive frames")
+                
+                # Handle case where video is shorter than num_frames
+                if video_info["num_frames"] < self.num_frames:
+                    logger.warning(f"Video {video_path} has only {video_info['num_frames']} frames, need {self.num_frames}. Using all available frames with repetition.")
+                    # Use all available frames and repeat the last frame to fill num_frames
+                    available_frames = list(range(video_info["num_frames"]))
+                    # Repeat last frame to reach num_frames
+                    last_frame_idx = video_info["num_frames"] - 1
+                    while len(available_frames) < self.num_frames:
+                        available_frames.append(last_frame_idx)
+                    frame_indices = available_frames
+                    start_frame = 0
+                else:
+                    # Normal case: video has enough frames for consecutive sampling
+                    max_start = video_info["num_frames"] - self.num_frames
+                    start_frame = random.randint(0, max_start)
+                    frame_indices = list(range(start_frame, start_frame + self.num_frames))
+                
+                stride = 1
 
             # Load frames - returns FrameBatch object
             frame_batch = decoder.get_frames_at(frame_indices)
@@ -225,6 +272,7 @@ class VideoDataset(Dataset):
                 "frames": frames,
                 "video_path": str(video_info["path"]),
                 "start_frame": start_frame,
+                "stride": stride,
                 "metadata": {
                     "num_frames": video_info["num_frames"],
                     "fps": video_info["fps"],
@@ -246,6 +294,7 @@ class VideoDataset(Dataset):
                 "frames": dummy_frames,
                 "video_path": str(video_info["path"]),
                 "start_frame": 0,
+                "stride": 1,
                 "metadata": video_info,
             }
             if self.return_first_frame:
@@ -284,11 +333,12 @@ def create_dataloader(
     frame_size: Tuple[int, int] = (224, 224),
     num_workers: int = 4,
     shuffle: bool = True,
+    max_stride: int = 8,
     **kwargs,
 ) -> DataLoader:
     """Create a simple video DataLoader."""
     dataset = VideoDataset(
-        video_dir=video_dir, num_frames=num_frames, frame_size=frame_size, **kwargs
+        video_dir=video_dir, num_frames=num_frames, frame_size=frame_size, max_stride=max_stride, **kwargs
     )
 
     return DataLoader(
@@ -327,8 +377,8 @@ if __name__ == "__main__":
     start_time = time.time()
     dataset = VideoDataset(
         video_dir=video_dir,
-        num_frames=64,
-        frame_size=(128, 128),
+        num_frames=32,
+        frame_size=(256, 256),
         validate_videos=False,
         return_first_frame=True,
         augment=True,
@@ -356,10 +406,10 @@ if __name__ == "__main__":
     print("\n🔄 Testing DataLoader")
     dataloader = create_dataloader(
         video_dir=video_dir,
-        batch_size=2,
-        num_frames=64,
-        frame_size=(128, 128),
-        num_workers=0,
+        batch_size=4,
+        num_frames=32,
+        frame_size=(256, 256),
+        num_workers=4,
         return_first_frame=True,
     )
 
@@ -376,7 +426,7 @@ if __name__ == "__main__":
 
     # Configuration for visualization
     num_batches = 4  # Number of batches (columns)
-    frames_per_batch = 64  # Number of frames to show per batch (rows)
+    frames_per_batch = 32  # Number of frames to show per batch (rows)
 
     # Create grid: rows = frames, columns = batches
     fig, axes = plt.subplots(
