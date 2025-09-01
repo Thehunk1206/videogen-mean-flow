@@ -191,7 +191,13 @@ class VideoDiT(nn.Module):
 
         return checkpoint(_forward, *args, use_reentrant=False)
 
-    def create_rope_positions(self, T, H, W, device):
+    def create_rope_positions(
+        self,
+        T: int,
+        H: int,
+        W: int,
+        device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Create 3D position coordinates for RoPE."""
         grid_t = T // self.temporal_patch_size
         grid_h = H // self.patch_size
@@ -223,10 +229,14 @@ class VideoDiT(nn.Module):
 
         return video_pos, appearance_pos
 
-    def forward(self, x, t, r, conditioning_frame=None):
-        """
-        Unified forward pass with RoPE as default position embedding.
-        """
+    def forward(
+        self,
+        x: torch.Tensor,  # (B, C, T, H, W) input video tensor
+        t: torch.Tensor,  # (B,) or (B, 1) time step tensor
+        r: torch.Tensor,  # (B,) or (B, 1) reference time tensor
+        conditioning_frame: torch.Tensor = None  # (B, C, H, W) optional conditioning frame
+    ):
+
         B, C, T, H, W = x.shape
 
         # Validate input dimensions are divisible by patch sizes
@@ -254,29 +264,18 @@ class VideoDiT(nn.Module):
 
         # Handle appearance conditioning
         N_app = 0
-        if self.use_appearance_conditioning:
-            if conditioning_frame is not None:
-                if conditioning_frame.shape[-2:] != (H, W):
-                    conditioning_frame = F.interpolate(
-                        conditioning_frame,
-                        size=(H, W),
-                        mode="bilinear",
-                        align_corners=False,
-                    )
-
-                appearance_tokens = self.appearance_embedder(
-                    conditioning_frame
-                )  # (B, N_app, D)
-                N_app = appearance_tokens.shape[1]
-
-                # Pack tokens together
-                all_tokens = torch.cat(
-                    [appearance_tokens, video_tokens], dim=1
-                )  # (B, N_app + N_video, D)
-            else:
-                all_tokens = video_tokens
-        else:
-            all_tokens = video_tokens
+        all_tokens = video_tokens
+        if self.use_appearance_conditioning and conditioning_frame is not None:
+            if conditioning_frame.shape[-2:] != (H, W):
+                conditioning_frame = F.interpolate(
+                    conditioning_frame,
+                    size=(H, W),
+                    mode="bilinear",
+                    align_corners=False,
+                )
+            appearance_tokens = self.appearance_embedder(conditioning_frame)  # (B, N_app, D)
+            N_app = appearance_tokens.shape[1]
+            all_tokens = torch.cat([appearance_tokens, video_tokens], dim=1)  # (B, N_app + N_video, D)
 
         # Create RoPE positions (always required)
         video_pos, appearance_pos = self.create_rope_positions(T, H, W, x.device)
@@ -449,8 +448,8 @@ if __name__ == "__main__":
         batch_size = 2
         T, H, W = 8, 128, 128
         x = torch.randn(batch_size, 3, T, H, W).to(device)
-        t = torch.randint(0, 1000, (batch_size,)).to(device)
-        r = torch.randint(0, 1000, (batch_size,)).to(device)
+        t = torch.randn(batch_size,).to(device)
+        r = torch.randn(batch_size,).to(device)
 
         # Conditioning frame (appearance frame)
         conditioning_frame = (
