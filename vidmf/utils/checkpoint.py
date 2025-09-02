@@ -3,7 +3,7 @@
 import torch
 import json
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Union
 from accelerate import Accelerator
 
 try:
@@ -19,11 +19,12 @@ class CheckpointManager:
 
     def __init__(
         self,
-        exp_dir: Path,
+        exp_dir: Union[str, Path],  # Accept both str and Path
         keep_last_n: int = 5,
         accelerator: Optional[Accelerator] = None,
     ):
-        self.checkpoint_dir = exp_dir / "checkpoints"
+        # Convert to Path if it's a string
+        self.checkpoint_dir = Path(exp_dir) / "checkpoints"
         self.keep_last_n = keep_last_n
         self.accelerator = accelerator
 
@@ -36,7 +37,7 @@ class CheckpointManager:
         optimizer: torch.optim.Optimizer,
         scheduler: torch.optim.lr_scheduler._LRScheduler,
         ema: Optional[Any],
-        epoch: int,
+        steps: int,
         loss: float,
         is_best: bool = False,
         config: Optional[Dict[str, Any]] = None,
@@ -47,7 +48,7 @@ class CheckpointManager:
 
         # Save accelerate state
         if self.accelerator:
-            accelerate_dir = self.checkpoint_dir / f"accelerate_epoch_{epoch:04d}"
+            accelerate_dir = self.checkpoint_dir / f"accelerate_step_{steps:06d}"
             self.accelerator.save_state(accelerate_dir)
 
         # Save model in safetensors format
@@ -57,36 +58,36 @@ class CheckpointManager:
             else:
                 model_state = model.state_dict()
 
-            model_path = self.checkpoint_dir / f"model_epoch_{epoch:04d}.safetensors"
+            model_path = self.checkpoint_dir / f"model_step_{steps:06d}.safetensors"
             save_file(model_state, model_path)
 
         # Save EMA if available
         if ema and HAS_SAFETENSORS:
-            ema_path = self.checkpoint_dir / f"ema_epoch_{epoch:04d}.safetensors"
+            ema_path = self.checkpoint_dir / f"ema_step_{steps:06d}.safetensors"
             save_file(ema.state_dict(), ema_path)
 
         # Save metadata
-        metadata = {"epoch": epoch, "loss": loss, "config": config or {}}
+        metadata = {"steps": steps, "loss": loss, "config": config or {}}
 
-        metadata_path = self.checkpoint_dir / f"metadata_epoch_{epoch:04d}.json"
+        metadata_path = self.checkpoint_dir / f"metadata_step_{steps:06d}.json"
         with open(metadata_path, "w") as f:
             json.dump(metadata, f, indent=2)
 
         # Save latest
-        self._save_latest(epoch)
+        self._save_latest(steps)
 
         # Save best
         if is_best:
-            self._save_best(epoch)
+            self._save_best(steps)
 
         # Cleanup old checkpoints
         self._cleanup_old_checkpoints()
 
-    def _save_latest(self, epoch: int):
+    def _save_latest(self, steps: int):
         """Save as latest checkpoint."""
         if self.accelerator:
             latest_accelerate_dir = self.checkpoint_dir / "accelerate_latest"
-            accelerate_dir = self.checkpoint_dir / f"accelerate_epoch_{epoch:04d}"
+            accelerate_dir = self.checkpoint_dir / f"accelerate_step_{steps:06d}"
             if accelerate_dir.exists():
                 import shutil
 
@@ -99,17 +100,17 @@ class CheckpointManager:
             if suffix == ".safetensors" and not HAS_SAFETENSORS:
                 continue
 
-            src_pattern = f"*_epoch_{epoch:04d}{suffix}"
+            src_pattern = f"*_step_{steps:06d}{suffix}"
             for src_path in self.checkpoint_dir.glob(src_pattern):
                 dst_path = (
                     self.checkpoint_dir
-                    / f"{src_path.stem.split('_epoch_')[0]}_latest{suffix}"
+                    / f"{src_path.stem.split('_step_')[0]}_latest{suffix}"
                 )
                 import shutil
 
                 shutil.copy2(src_path, dst_path)
 
-    def _save_best(self, epoch: int):
+    def _save_best(self, steps: int):
         """Save as best checkpoint."""
         # Similar to _save_latest but with "best" suffix
         pass  # Implementation similar to _save_latest
@@ -117,15 +118,15 @@ class CheckpointManager:
     def _cleanup_old_checkpoints(self):
         """Remove old checkpoints keeping only the last N."""
         # Get all epoch checkpoints
-        epoch_dirs = list(self.checkpoint_dir.glob("accelerate_epoch_*"))
-        epoch_dirs.sort(key=lambda x: int(x.name.split("_")[-1]))
+        step_dirs = list(self.checkpoint_dir.glob("accelerate_step_*"))
+        step_dirs.sort(key=lambda x: int(x.name.split("_")[-1]))
 
         # Remove old directories
-        if len(epoch_dirs) > self.keep_last_n:
-            for old_dir in epoch_dirs[: -self.keep_last_n]:
-                epoch_num = old_dir.name.split("_")[-1]
+        if len(step_dirs) > self.keep_last_n:
+            for old_dir in step_dirs[: -self.keep_last_n]:
+                steps = old_dir.name.split("_")[-1]
                 # Remove all files for this epoch
-                for pattern in [f"*_epoch_{epoch_num}.*"]:
+                for pattern in [f"*_step_{steps:06d}.*"]:
                     for old_file in self.checkpoint_dir.glob(pattern):
                         old_file.unlink()
                 # Remove directory

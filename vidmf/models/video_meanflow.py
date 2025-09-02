@@ -255,9 +255,22 @@ class VideoMeanFlow:
                     no_cfg_t = t[no_cfg_indices]
                     no_cfg_v_sample = v_sample[no_cfg_indices]
                     no_cfg_time_diff = time_diff[no_cfg_indices]
+                    
+                    # Create unconditional conditioning with correct batch size for no_cfg samples
+                    no_cfg_batch_size = len(no_cfg_indices)
+                    if conditioning_frames is not None:
+                        # Get the shape from the first conditioning frame
+                        cond_shape = conditioning_frames.shape[1:]  # (C, H, W)
+                        no_cfg_un_cond_conditioning = torch.zeros(
+                            (no_cfg_batch_size, *cond_shape), 
+                            device=device, 
+                            dtype=model_dtype
+                        )
+                    else:
+                        no_cfg_un_cond_conditioning = None
 
                     def fn_no_cfg(z_arg, r_arg, t_arg):
-                        return model(z_arg, r_arg, t_arg, conditioning_frame=un_cond_conditioning)
+                        return model(z_arg, r_arg, t_arg, conditioning_frame=no_cfg_un_cond_conditioning)
 
                     primals_no_cfg = (no_cfg_z, no_cfg_r, no_cfg_t)
                     tangents_no_cfg = (
@@ -274,8 +287,20 @@ class VideoMeanFlow:
                     # Ensure dtype matches before assignment
                     no_cfg_u_target = no_cfg_u_target.to(dtype=u_target.dtype)
                     u_target[no_cfg_indices] = no_cfg_u_target
+            else:
+                # All samples are unconditional (cfg_mask is all False)
+                primals = (z, r, t)
+                tangents = (v_sample, torch.zeros_like(r), torch.ones_like(t))
+
+                def fn_standard(z_arg, r_arg, t_arg):
+                    return model(z_arg, r_arg, t_arg, **conditioning_kwargs)
+
+                _, dudt = torch.autograd.functional.jvp(
+                    fn_standard, primals, tangents, create_graph=True
+                )
+                u_target = v_sample - time_diff * dudt
         else:
-            # Standard training without CFG
+            # Standard training without CFG (CFG disabled or no conditioning frames)
             primals = (z, r, t)
             tangents = (v_sample, torch.zeros_like(r), torch.ones_like(t))
 
@@ -293,7 +318,7 @@ class VideoMeanFlow:
         # Compute loss
         error = u - stopgrad(u_target)
         loss = adaptive_l2_loss(error)
-        mse_val = (stopgrad(error) ** 2).mean()
+        mse_val = (error ** 2).mean()
 
         return loss, mse_val
 

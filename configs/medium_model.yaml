@@ -1,0 +1,73 @@
+# Medium Video MeanFlow Config - Balanced performance
+experiment:
+  name: "videomeanflow_medium"
+  output_dir: "./experiments"
+  seed: 42
+
+data:
+  video_dir: "/disk1/flow_based_research/celebVQ/256x256"
+  sequence_length: 16
+  frame_size: 128
+  num_workers: 8
+  pin_memory: true
+  augment: true
+  horizontal_flip_prob: 0.5
+  validate_videos: false
+  cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_128.json"
+
+model:
+  patch_size: 4
+  temporal_patch_size: 2
+  in_channels: 3
+  hidden_size: 768      # Medium hidden size
+  depth: 12             # Standard depth
+  num_heads: 12         # 768 / 12 = 64 dim per head
+  mlp_ratio: 4.0
+  learn_sigma: false
+  use_appearance_conditioning: true
+  zero_reference_temporal: true
+meanflow:
+  normalizer: ["minmax", null, null]
+  time_sampler: "logit_normal"
+  time_mu: -0.4
+  time_sigma: 1.0
+  ratio_r_not_equal_t: 0.5
+  use_first_frame_conditioning: true
+  cfg_kappa: 0.3
+  cfg_drop_prob: 0.1
+  use_improved_cfg: true
+
+training:
+  batch_size: 4
+  num_epochs: 200
+  mixed_precision: "bf16"
+  gradient_accumulation_steps: 2
+  gradient_checkpointing: true
+  max_grad_norm: 1.0
+  learning_rate: 1e-4
+  weight_decay: 1e-4
+  beta1: 0.9
+  beta2: 0.999
+  optimizer_type: "adamw"
+  scheduler_type: "cosine"
+  warmup_steps: 1000
+  min_lr_ratio: 0.1
+
+ema:
+  enabled: true
+  decay: 0.9995
+  update_every: 1
+
+sampling:
+  num_samples: 8
+  batch_size: 2
+  sample_steps: 1
+  cfg_scale: 2.0
+  save_format: "mp4"
+  fps: 8
+
+logging:
+  log_interval: 100
+  save_interval: 20
+  sample_interval: 25
+  keep_last_n_checkpoints: 5

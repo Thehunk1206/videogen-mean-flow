@@ -34,28 +34,34 @@ class DataConfig:
 @dataclass
 class ModelConfig:
     """Model configuration."""
-
+    
+    # Required fields first (no defaults)
     patch_size: int
-    in_channels: int = 3
     temporal_patch_size: int
     hidden_size: int
     depth: int
     num_heads: int
+    
+    # Optional fields with defaults
+    in_channels: int = 3
     mlp_ratio: float = 4.0
     learn_sigma: bool = False
     use_appearance_conditioning: bool = True
+    zero_reference_temporal: bool = True
 
 
 @dataclass
 class MeanFlowConfig:
     """MeanFlow configuration."""
-
+    
+    # Required fields first (no defaults)
     normalizer: List[Union[str, None]]
+    
+    # Optional fields with defaults
     time_sampler: Literal["logit_normal", "uniform"] = "logit_normal"
     time_mu: float = -0.4
     time_sigma: float = 1.0
     ratio_r_not_equal_t: float = 0.5
-    use_first_frame_conditioning: bool = True
     cfg_omega: float = 0.5
     cfg_kappa: float = 0.3
     cfg_drop_prob: float = 0.1
@@ -65,9 +71,12 @@ class MeanFlowConfig:
 @dataclass
 class TrainingConfig:
     """Training configuration."""
-
+    
+    # Required fields first (no defaults)
     batch_size: int
     num_epochs: int
+    
+    # Optional fields with defaults
     mixed_precision: Literal["no", "fp16", "bf16"] = "bf16"
     gradient_accumulation_steps: int = 1
     gradient_checkpointing: bool = False

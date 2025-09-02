@@ -3,13 +3,12 @@ Video MeanFlow Training Script with Accelerate
 Efficient, modular, and configurable training pipeline.
 """
 
-import os
-import sys
-import logging
 import warnings
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any, Optional
+from torch.optim import Optimizer
+from torch.utils.data import DataLoader
 import yaml
 
 import torch
@@ -77,16 +76,96 @@ class VideoMeanFlowTrainer:
         )
 
         if self.accelerator.is_main_process:
-            self.logger.info(f"Starting experiment: {self.config.experiment.name}")
-            self.logger.info(f"World size: {self.accelerator.num_processes}")
-            self.logger.info(f"Mixed precision: {self.config.training.mixed_precision}")
+            self._log_experiment_info()
+
+    def _log_experiment_info(self):
+        """Log detailed experiment information."""
+        self.logger.info("=" * 80)
+        self.logger.info("🚀 VIDEO MEANFLOW TRAINING STARTED")
+        self.logger.info("=" * 80)
+
+        # Experiment info
+        self.logger.info(f"📋 Experiment: {self.config.experiment.name}")
+        self.logger.info(f"📁 Output dir: {self.config.experiment.output_dir}")
+        self.logger.info(f"🎲 Seed: {self.config.experiment.seed}")
+        self.logger.info(f"🌐 World size: {self.accelerator.num_processes}")
+        self.logger.info(f"🔧 Mixed precision: {self.config.training.mixed_precision}")
+
+        # Data configuration
+        self.logger.info("\n📊 DATA CONFIGURATION:")
+        self.logger.info(f"  Video directory: {self.config.data.video_dir}")
+        self.logger.info(
+            f"  Sequence length: {self.config.data.sequence_length} frames"
+        )
+        self.logger.info(
+            f"  Frame size: {self.config.data.frame_size}x{self.config.data.frame_size}"
+        )
+        self.logger.info(f"  Augmentation: {self.config.data.augment}")
+        self.logger.info(f"  Workers: {self.config.data.num_workers}")
+
+        # Model configuration
+        self.logger.info("\n🏗️ MODEL CONFIGURATION:")
+        self.logger.info(f"  Patch size: {self.config.model.patch_size}")
+        self.logger.info(
+            f"  Temporal patch size: {self.config.model.temporal_patch_size}"
+        )
+        self.logger.info(f"  Hidden size: {self.config.model.hidden_size}")
+        self.logger.info(f"  Depth: {self.config.model.depth} layers")
+        self.logger.info(f"  Num heads: {self.config.model.num_heads}")
+        self.logger.info(f"  MLP ratio: {self.config.model.mlp_ratio}")
+        self.logger.info(
+            f"  Appearance conditioning: {self.config.model.use_appearance_conditioning}"
+        )
+
+        # Training configuration
+        self.logger.info("\n🎯 TRAINING CONFIGURATION:")
+        self.logger.info(f"  Epochs: {self.config.training.num_epochs}")
+        self.logger.info(f"  Batch size: {self.config.training.batch_size}")
+        self.logger.info(f"  Learning rate: {self.config.training.learning_rate}")
+        self.logger.info(f"  Optimizer: {self.config.training.optimizer_type}")
+        self.logger.info(f"  Weight decay: {self.config.training.weight_decay}")
+        self.logger.info(f"  Gradient clipping: {self.config.training.max_grad_norm}")
+        self.logger.info(
+            f"  Gradient accumulation: {self.config.training.gradient_accumulation_steps}"
+        )
+        self.logger.info(
+            f"  Gradient checkpointing: {self.config.training.gradient_checkpointing}"
+        )
+
+        # MeanFlow configuration
+        self.logger.info("\n🌊 MEANFLOW CONFIGURATION:")
+        self.logger.info(f"  Normalizer: {self.config.meanflow.normalizer}")
+        self.logger.info(f"  Time sampler: {self.config.meanflow.time_sampler}")
+        self.logger.info(f"  CFG enabled: {self.config.meanflow.use_improved_cfg}")
+        if self.config.meanflow.use_improved_cfg:
+            self.logger.info(f"  CFG drop prob: {self.config.meanflow.cfg_drop_prob}")
+            self.logger.info(f"  CFG omega: {self.config.meanflow.cfg_omega}")
+            self.logger.info(f"  CFG kappa: {self.config.meanflow.cfg_kappa}")
+
+        # EMA configuration
+        if self.config.ema.enabled:
+            self.logger.info("\n📈 EMA CONFIGURATION:")
+            self.logger.info(f"  EMA decay: {self.config.ema.decay}")
+            self.logger.info(f"  Update every: {self.config.ema.update_every} steps")
+
+        # Sampling configuration
+        self.logger.info("\n🎬 SAMPLING CONFIGURATION:")
+        self.logger.info(f"  Num samples: {self.config.sampling.num_samples}")
+        self.logger.info(f"  Sample steps: {self.config.sampling.sample_steps}")
+        self.logger.info(f"  CFG scale: {self.config.sampling.cfg_scale}")
+        self.logger.info(f"  Save format: {self.config.sampling.save_format}")
+        self.logger.info(f"  FPS: {self.config.sampling.fps}")
+
+        self.logger.info("=" * 80)
 
     def setup_directories(self):
         """Create necessary directories."""
+        # Create exp_dir for all processes (but only mkdir on main process)
+        self.exp_dir = (
+            Path(self.config.experiment.output_dir) / self.config.experiment.name
+        )
+
         if self.accelerator.is_main_process:
-            self.exp_dir = (
-                Path(self.config.experiment.output_dir) / self.config.experiment.name
-            )
             self.exp_dir.mkdir(parents=True, exist_ok=True)
 
             # Create subdirectories
@@ -94,9 +173,15 @@ class VideoMeanFlowTrainer:
             (self.exp_dir / "samples").mkdir(exist_ok=True)
             (self.exp_dir / "logs").mkdir(exist_ok=True)
 
+            # Save config to experiment directory
+            config_path = self.exp_dir / "config.yaml"
+            with open(config_path, "w") as f:
+                yaml.dump(self.config.to_dict(), f, default_flow_style=False, indent=2)
+            self.logger.info(f"💾 Config saved to: {config_path}")
+
     def create_dataset(self):
         """Create dataset and dataloader."""
-        self.logger.info("Creating dataset...")
+        self.logger.info("\n📚 CREATING DATASET...")
 
         dataset = VideoDataset(
             video_dir=self.config.data.video_dir,
@@ -119,12 +204,20 @@ class VideoMeanFlowTrainer:
             collate_fn=collate_fn,
         )
 
-        self.logger.info(f"Dataset created with {len(dataloader)} batches per epoch")
+        # Detailed dataset logging
+        self.logger.info(f"✅ Dataset created successfully!")
+        self.logger.info(f"  📹 Total videos: {len(dataset)}")
+        self.logger.info(f"  📦 Batches per epoch: {len(dataloader)}")
+        self.logger.info(f"  🎯 Samples per epoch: {len(dataset)}")
+        self.logger.info(
+            f"  ⚡ Estimated steps per epoch: {len(dataloader) // self.config.training.gradient_accumulation_steps}"
+        )
+
         return dataloader
 
     def create_model(self):
         """Create model."""
-        self.logger.info("Creating model...")
+        self.logger.info("\n🏗️ CREATING MODEL...")
 
         model = VideoDiT(
             patch_size=self.config.model.patch_size,
@@ -143,15 +236,30 @@ class VideoMeanFlowTrainer:
         if self.config.training.gradient_checkpointing:
             if hasattr(model, "gradient_checkpointing_enable"):
                 model.gradient_checkpointing_enable()
-                self.logger.info("✓ Gradient checkpointing enabled")
+                self.logger.info("✅ Gradient checkpointing enabled")
 
-        num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        self.logger.info(f"Model created with {num_params:,} trainable parameters")
+        # Detailed model logging
+        total_params = sum(p.numel() for p in model.parameters())
+        trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        model_size_mb = total_params * 4 / (1024**2)  # Assuming FP32
+
+        self.logger.info(f"✅ Model created successfully!")
+        self.logger.info(f"  📊 Total parameters: {total_params:,}")
+        self.logger.info(f"  🎯 Trainable parameters: {trainable_params:,}")
+        self.logger.info(f"  💾 Model size: {model_size_mb:.1f} MB (FP32)")
+        self.logger.info(f"  🧠 Hidden dimension: {self.config.model.hidden_size}")
+        self.logger.info(f"  🔢 Number of layers: {self.config.model.depth}")
+        self.logger.info(f"  👁️ Attention heads: {self.config.model.num_heads}")
+        self.logger.info(
+            f"  📐 Head dimension: {self.config.model.hidden_size // self.config.model.num_heads}"
+        )
 
         return model
 
     def create_meanflow(self):
         """Create MeanFlow."""
+        self.logger.info("\n🌊 CREATING MEANFLOW...")
+
         cfg = self.config.meanflow
 
         video_flow = VideoMeanFlow(
@@ -160,87 +268,20 @@ class VideoMeanFlowTrainer:
             time_mu=cfg.time_mu,
             time_sigma=cfg.time_sigma,
             ratio_r_not_equal_t=cfg.ratio_r_not_equal_t,
-            use_first_frame_conditioning=cfg.use_first_frame_conditioning,
             cfg_omega=cfg.cfg_omega,
             cfg_kappa=cfg.cfg_kappa,
             cfg_drop_prob=cfg.cfg_drop_prob,
             use_improved_cfg=cfg.use_improved_cfg,
         )
 
+        self.logger.info(f"✅ MeanFlow created successfully!")
+        self.logger.info(f"  📏 Normalizer: {cfg.normalizer}")
+        self.logger.info(f"  ⏰ Time sampler: {cfg.time_sampler}")
+        self.logger.info(f"  🎛️ CFG training: {cfg.use_improved_cfg}")
+
         return video_flow
 
-    def train_epoch(self, epoch: int) -> float:
-        """Train for one epoch."""
-        self.model.train()
-        total_loss = 0.0
-        num_batches = len(self.dataloader)
-
-        # Progress bar only on main process
-        if self.accelerator.is_main_process:
-            pbar = tqdm(
-                enumerate(self.dataloader),
-                total=num_batches,
-                desc=f"Epoch {epoch:3d}",
-                ncols=120,
-                leave=True,
-            )
-        else:
-            pbar = enumerate(self.dataloader)
-
-        for step, batch in pbar:
-            with self.accelerator.accumulate(self.model):
-                # Forward pass
-                videos = batch["frames"]
-                conditioning_frames = batch.get("first_frames", None)
-
-                loss, mse_val = self.video_flow.loss(
-                    self.model, videos, conditioning_frames
-                )
-
-                # Backward pass
-                self.accelerator.backward(loss)
-
-                # Gradient clipping
-                if self.accelerator.sync_gradients:
-                    self.accelerator.clip_grad_norm_(
-                        self.model.parameters(), self.config.training.max_grad_norm
-                    )
-
-                # Optimizer step
-                self.optimizer.step()
-                self.optimizer.zero_grad()
-
-                # Update EMA
-                if self.config.ema.enabled and step % self.config.ema.update_every == 0:
-                    self.ema.update(self.model)
-
-            # Logging
-            current_loss = loss.item()
-            total_loss += current_loss
-
-            # Update progress bar
-            if hasattr(pbar, "set_postfix"):
-                lr = self.optimizer.param_groups[0]["lr"]
-                pbar.set_postfix(
-                    {
-                        "loss": f"{current_loss:.4f}",
-                        "mse": f"{mse_val.item():.4f}",
-                        "lr": f"{lr:.2e}",
-                    }
-                )
-
-            # Detailed logging
-            if step % self.config.logging.log_interval == 0:
-                self.logger.info(
-                    f"Epoch {epoch:3d}, Step {step:4d}/{num_batches}, "
-                    f"Loss: {current_loss:.6f}, MSE: {mse_val.item():.6f}, "
-                    f"LR: {lr:.2e}"
-                )
-
-        avg_loss = total_loss / num_batches
-        return avg_loss
-
-    def generate_samples(self, epoch: int):
+    def generate_samples(self, epoch: int, step: int = 0):
         """Generate video samples."""
         if not self.accelerator.is_main_process:
             return
@@ -279,12 +320,16 @@ class VideoMeanFlowTrainer:
             generated_videos = sampler.sample(
                 conditioning_frames=conditioning_frames,
                 num_frames=self.config.data.sequence_length,
+                height=self.config.data.frame_size,
+                width=self.config.data.frame_size,
+                num_samples=self.config.sampling.num_samples,  # Add this
+                batch_size=self.config.sampling.batch_size,  # Add this
                 sample_steps=self.config.sampling.sample_steps,
                 cfg_scale=self.config.sampling.cfg_scale,
             )
 
             # Save samples
-            sample_path = self.exp_dir / "samples" / f"epoch_{epoch:04d}"
+            sample_path = self.exp_dir / "samples" / f"epoch_{epoch:04d}_step_{step:07d}"
             sampler.save_samples(
                 generated_videos,
                 sample_path,
@@ -304,89 +349,180 @@ class VideoMeanFlowTrainer:
         video_flow = self.create_meanflow()
 
         # Create optimizer and scheduler
+        self.logger.info("\n⚙️ CREATING OPTIMIZER & SCHEDULER...")
         optimizer = create_optimizer(model, self.config.training.__dict__)
         scheduler = create_scheduler(
             optimizer, self.config.training.__dict__, len(dataloader)
         )
 
+        self.logger.info(f"✅ Optimizer: {optimizer.__class__.__name__}")
+        self.logger.info(f"✅ Scheduler: {scheduler.__class__.__name__}")
+
         # Setup EMA
         ema = None
         if self.config.ema.enabled:
+            self.logger.info("\n📈 SETTING UP EMA...")
             ema = EMAModel(
                 model=model, decay=self.config.ema.decay, device=self.accelerator.device
             )
-            self.logger.info("✓ EMA enabled")
+            self.logger.info(f"✅ EMA enabled with decay: {self.config.ema.decay}")
 
         # Setup checkpoint manager
+        self.logger.info("\n💾 SETTING UP CHECKPOINTS...")
         checkpoint_manager = CheckpointManager(
             exp_dir=self.exp_dir,
             keep_last_n=self.config.logging.keep_last_n_checkpoints,
             accelerator=self.accelerator,
         )
+        self.logger.info(
+            f"✅ Checkpoint manager created (keep last {self.config.logging.keep_last_n_checkpoints})"
+        )
 
         # Prepare with accelerate
+        self.logger.info("\n🚀 PREPARING WITH ACCELERATE...")
         model, optimizer, dataloader, scheduler = self.accelerator.prepare(
             model, optimizer, dataloader, scheduler
         )
+        self.logger.info("✅ All components prepared with Accelerate")
 
         # Store components
-        self.model = model
-        self.optimizer = optimizer
-        self.dataloader = dataloader
-        self.scheduler = scheduler
-        self.video_flow = video_flow
-        self.ema = ema
-        self.checkpoint_manager = checkpoint_manager
+        self.model: VideoDiT = model
+        self.optimizer: Optimizer = optimizer
+        self.dataloader: DataLoader = dataloader
+        self.scheduler: torch.optim.lr_scheduler._LRScheduler = scheduler
+        self.video_flow: VideoMeanFlow = video_flow
+        self.ema: EMAModel = ema
+        self.checkpoint_manager: CheckpointManager = checkpoint_manager
 
-        # Training loop
-        self.logger.info("Starting training...")
+        # Calculate training statistics
+        effective_batch_size = (
+            self.config.training.batch_size
+            * self.accelerator.num_processes
+            * self.config.training.gradient_accumulation_steps
+        )
+        steps_per_epoch = len(dataloader) // self.accelerator.gradient_accumulation_steps
+        max_train_steps = self.config.training.num_epochs * steps_per_epoch // self.accelerator.num_processes
+
+        self.logger.info("\n" + "=" * 80)
+        self.logger.info("🎯 STARTING TRAINING LOOP")
+        self.logger.info("=" * 80)
+        self.logger.info(f"📊 Training Statistics:")
+        self.logger.info(f"  Total epochs: {self.config.training.num_epochs}")
+        self.logger.info(f"  Steps per epoch: {steps_per_epoch}")
+        self.logger.info(f"  Max train steps: {max_train_steps}")
+        self.logger.info(f"  Effective batch size: {effective_batch_size}")
+        self.logger.info(f"  Gradient accumulation: {self.config.training.gradient_accumulation_steps}")
+        self.logger.info("=" * 80)
+
         best_loss = float("inf")
+        global_step = 0
+
+        # Single training loop with step-based progress bar
+        progress_bar = tqdm(
+            range(0, max_train_steps),
+            initial=global_step,
+            desc="Steps",
+            disable=not self.accelerator.is_local_main_process,
+        )
 
         for epoch in range(self.config.training.num_epochs):
-            # Train epoch
-            avg_loss = self.train_epoch(epoch)
+            self.model.train()
+            
+            for _, batch in enumerate(self.dataloader):
+                with self.accelerator.accumulate(self.model):
+                    # Forward pass
+                    videos = batch["frames"]
+                    conditioning_frames = batch.get("first_frames", None)
 
-            # Update scheduler
-            self.scheduler.step()
+                    loss, mse_val = self.video_flow.loss(
+                        self.model, videos, conditioning_frames
+                    )
 
-            # Gather loss from all processes
-            avg_loss = (
-                self.accelerator.gather(
-                    torch.tensor(avg_loss).to(self.accelerator.device)
-                )
-                .mean()
-                .item()
-            )
+                    # Backward pass
+                    self.accelerator.backward(loss)
 
-            # Log epoch results
+                    # Gradient clipping and optimizer step
+                    if self.accelerator.sync_gradients:
+                        self.accelerator.clip_grad_norm_(
+                            self.model.parameters(), self.config.training.max_grad_norm
+                        )
+
+                    self.optimizer.step()
+                    self.optimizer.zero_grad(set_to_none=True)
+
+                    # Update EMA when gradients sync
+                    if self.config.ema.enabled and self.accelerator.sync_gradients:
+                        self.ema.update(self.model)
+
+                # Update progress and gather loss on each step
+                if self.accelerator.sync_gradients:
+                    progress_bar.update(1)
+                    global_step += 1
+
+                # Gather loss on each step (like reference code)
+                gathered_loss = self.accelerator.gather(loss.detach()).mean().item()
+                gathered_mse = self.accelerator.gather(mse_val.detach()).mean().item()
+                
+                # Update progress bar
+                lr = self.optimizer.param_groups[0]["lr"]
+                logs = {
+                    "loss": gathered_loss,
+                    "mse": gathered_mse, 
+                    "lr": f"{lr:.2e}"
+                }
+                progress_bar.set_postfix(**logs)
+
+                # Step-based checkpointing
+                if (global_step % self.config.logging.save_interval == 0 and global_step > 0) or global_step >= max_train_steps:
+                    if self.accelerator.is_main_process:
+                        is_best = gathered_loss < best_loss
+                        if is_best:
+                            best_loss = gathered_loss
+                            self.logger.info(f"🎉 New best loss: {best_loss:.6f}")
+                        
+                        self.logger.info(f"💾 Saving checkpoint at step {global_step}...")
+                        self.checkpoint_manager.save_checkpoint(
+                            model=self.model,
+                            optimizer=self.optimizer,
+                            scheduler=self.scheduler,
+                            ema=self.ema,
+                            step=global_step,  # Add step info
+                            loss=gathered_loss,
+                            is_best=is_best,
+                            config=self.config.to_dict(),
+                        )
+
+                # Step-based sampling
+                if global_step % self.config.logging.sample_interval == 0 and global_step > 0:
+                    if self.accelerator.is_main_process:
+                        self.logger.info(f"🎬 Generating samples at step {global_step}...")
+                        self.generate_samples(epoch, global_step)
+                    self.accelerator.wait_for_everyone()
+
+                # # Step-based logging
+                # if self.accelerator.is_main_process and global_step % self.config.logging.log_interval == 0:
+                #     self.logger.info(f"Step {global_step}: loss = {gathered_loss:.4f}, mse = {gathered_mse:.4f}")
+
+                if global_step >= max_train_steps:
+                    break
+            
+            # Log epoch completion
             if self.accelerator.is_main_process:
-                self.logger.info(
-                    f"Epoch {epoch:3d} completed. Average loss: {avg_loss:.6f}"
-                )
+                self.logger.info(f"Completed epoch {epoch+1}/{self.config.training.num_epochs}")
+                
+            if global_step >= max_train_steps:
+                break
 
-            # Save checkpoint
-            is_best = avg_loss < best_loss
-            if is_best:
-                best_loss = avg_loss
+        self.accelerator.wait_for_everyone()
 
-            if (epoch + 1) % self.config.logging.save_interval == 0 or is_best:
-                self.checkpoint_manager.save_checkpoint(
-                    model=self.model,
-                    optimizer=self.optimizer,
-                    scheduler=self.scheduler,
-                    ema=self.ema,
-                    epoch=epoch,
-                    loss=avg_loss,
-                    is_best=is_best,
-                    config=self.config.to_dict(),
-                )
+        if self.accelerator.is_main_process:
+            self.logger.info("\n" + "=" * 80)
+            self.logger.info("🎉 TRAINING COMPLETED SUCCESSFULLY!")
+            self.logger.info("=" * 80)
+            self.logger.info(f"📊 Final best loss: {best_loss:.6f}")
+            self.logger.info(f"📁 Results saved in: {self.exp_dir}")
 
-            # Generate samples
-            if (epoch + 1) % self.config.logging.sample_interval == 0:
-                self.generate_samples(epoch)
-                self.accelerator.wait_for_everyone()
-
-        self.logger.info("Training completed!")
+        self.accelerator.end_training()
 
 
 def main():

@@ -225,11 +225,11 @@ class VideoDataset(Dataset):
             max_frame_idx = max(frame_indices)
             if max_frame_idx >= video_info["num_frames"]:
                 # Fallback to consecutive frames if stride sampling fails
-                logger.warning(f"Stride sampling failed for {video_path}, falling back to consecutive frames")
+                # logger.warning(f"Stride sampling failed for {video_path}, falling back to consecutive frames")
                 
                 # Handle case where video is shorter than num_frames
                 if video_info["num_frames"] < self.num_frames:
-                    logger.warning(f"Video {video_path} has only {video_info['num_frames']} frames, need {self.num_frames}. Using all available frames with repetition.")
+                    # logger.warning(f"Video {video_path} has only {video_info['num_frames']} frames, need {self.num_frames}. Using all available frames with repetition.")
                     # Use all available frames and repeat the last frame to fill num_frames
                     available_frames = list(range(video_info["num_frames"]))
                     # Repeat last frame to reach num_frames
