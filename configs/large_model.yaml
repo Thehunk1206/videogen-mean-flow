@@ -65,7 +65,8 @@ sampling:
   cfg_scale: 2.0
   save_format: "mp4"
   fps: 8
-
+  device: "cuda"
+  
 logging:
   log_interval: 100
   save_interval: 20

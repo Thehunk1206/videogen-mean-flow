@@ -45,7 +45,7 @@ class VideoSampler:
         self,
         model: Union[VideoDiT, nn.Module],
         video_flow: VideoMeanFlow,
-        accelerator: Optional["Accelerator"] = None,
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
         config: Optional[Dict[str, Any]] = None,
     ):
         """
@@ -54,25 +54,23 @@ class VideoSampler:
         Args:
             model: Trained video model (e.g., VideoDiT)
             video_flow: VideoMeanFlow instance with existing sample() method
-            accelerator: Accelerate instance for device management
+            device: Device to use for sampling
             config: Sampling configuration dictionary
         """
         self.model = model
         self.video_flow = video_flow
-        self.accelerator = accelerator
         self.config = config or {}
 
         # Set default sampling parameters from config
         self.num_frames = self.config.get("num_frames", 16)
         self.sample_steps = self.config.get("sample_steps", 1)
         self.cfg_scale = self.config.get("cfg_scale", 1.0)
-        self.device = self.config.get(
-            "device", "cuda" if torch.cuda.is_available() else "cpu"
-        )
+        self.device = device
 
-        # Override device with accelerator if available
-        if self.accelerator is not None:
-            self.device = self.accelerator.device
+        if self.device == "cuda" and torch.cuda.is_available():
+            self.device = torch.device("cuda")
+        elif self.device == "cpu" and not torch.cuda.is_available():
+            self.device = torch.device("cpu")
 
         self.logger = logging.getLogger(__name__)
 
@@ -315,7 +313,7 @@ class VideoSampler:
 
 
 def save_video_samples(
-    accelerator: Optional["Accelerator"],
+    device: str,
     videos: torch.Tensor,
     save_path: Union[str, Path],
     fps: int = 8,
@@ -329,14 +327,11 @@ def save_video_samples(
         save_path: Path to save
         fps: Frames per second
     """
-    if accelerator is not None and not accelerator.is_main_process:
-        return
-
     # Create a temporary sampler for saving
     sampler = VideoSampler(
         model=None,  # Not needed for saving
         video_flow=None,  # Not needed for saving
-        accelerator=accelerator,
+        device=device,
     )
 
     sampler.save_samples(videos, save_path, fps=fps)

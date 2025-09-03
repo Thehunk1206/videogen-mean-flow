@@ -114,6 +114,7 @@ class SamplingConfig:
     cfg_scale: float = 1.0
     save_format: Literal["mp4", "gif", "frames"] = "mp4"  # mp4, gif, frames
     fps: int = 8
+    device: str = "cuda"
 
 
 @dataclass

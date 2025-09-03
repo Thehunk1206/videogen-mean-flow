@@ -15,8 +15,8 @@ experiment:
 data:
   # Required fields
   video_dir: "/disk1/flow_based_research/celebVQ/256x256"
-  sequence_length: 64
-  frame_size: 32
+  sequence_length: 6
+  frame_size: 128
   
   # Optional fields
   num_workers: 16
@@ -24,7 +24,7 @@ data:
   augment: true
   horizontal_flip_prob: 0.5
   validate_videos: false
-  cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_64.json"
+  cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_128.json"
 
 # =============================================================================
 # MODEL CONFIGURATION
@@ -65,33 +65,26 @@ meanflow:
 # TRAINING CONFIGURATION
 # =============================================================================
 training:
-  # Required fields
-  batch_size: 4                   # Small batch for testing
-  num_epochs: 500                 # Shorter training for testing
-  
-  # Optional fields
+  batch_size: 2                   # Small batch for testing
+  num_epochs: 1000                 # Shorter training for testing
   mixed_precision: "fp16"
-  gradient_accumulation_steps: 4
+  gradient_accumulation_steps: 8
   gradient_checkpointing: false   # Disabled for small model
   max_grad_norm: 1.0
-  
-  # Optimizer settings
-  learning_rate: 1e-4             # Slightly higher LR for faster convergence
-  weight_decay: 1e-4
+  learning_rate: 1e-3             # Slightly higher LR for faster convergence
+  weight_decay: 1e-3
   beta1: 0.9
   beta2: 0.999
   optimizer_type: "adamw8bit" # adamw8bit if bitsandbytes is installed
-  
-  # Scheduler settings
   scheduler_type: "cosine"
-  warmup_steps: 500               # Shorter warmup for small model
+  warmup_steps: 2000               # Shorter warmup for small model
   min_lr_ratio: 0.1
 
 # =============================================================================
 # EMA CONFIGURATION
 # =============================================================================
 ema:
-  enabled: true
+  enabled: false
   decay: 0.999                    # Standard EMA decay
   update_every: 4
 
@@ -105,12 +98,13 @@ sampling:
   cfg_scale: 1.0                  # Moderate CFG strength
   save_format: "mp4"              # Save as MP4 videos
   fps: 8                          # 8 FPS for smooth playback
+  device: "cuda"
 
 # =============================================================================
 # LOGGING CONFIGURATION
 # =============================================================================
 logging:
-  log_interval: 100                # Log every 50 steps (more frequent for testing)
-  save_interval: 1000               # Save checkpoint every 10 epochs
-  sample_interval: 500              # Generate samples every 20 epochs
+  log_interval: 100000                # Log every 50 steps (more frequent for testing)
+  save_interval: 1000               # Save checkpoint every 10 steps
+  sample_interval: 500              # Generate samples every 20 steps
   keep_last_n_checkpoints: 5      # Keep only 3 checkpoints for small model

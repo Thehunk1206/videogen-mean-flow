@@ -194,6 +194,7 @@ class VideoMeanFlowTrainer:
             cache_file=self.config.data.cache_file,
         )
 
+        # Main training dataloader (will be prepared by accelerate)
         dataloader = torch.utils.data.DataLoader(
             dataset,
             batch_size=self.config.training.batch_size,
@@ -201,6 +202,17 @@ class VideoMeanFlowTrainer:
             num_workers=self.config.data.num_workers,
             pin_memory=self.config.data.pin_memory,
             drop_last=True,
+            collate_fn=collate_fn,
+        )
+
+        # Separate sampling dataloader (NOT prepared by accelerate)
+        self.sampling_dataloader = torch.utils.data.DataLoader(
+            dataset,
+            batch_size=self.config.sampling.num_samples,  # Use sampling batch size
+            shuffle=False,  # Don't shuffle for consistent sampling
+            num_workers=0,   # Single worker to avoid multiprocessing issues
+            pin_memory=False,
+            drop_last=False,
             collate_fn=collate_fn,
         )
 
@@ -282,64 +294,85 @@ class VideoMeanFlowTrainer:
         return video_flow
 
     def generate_samples(self, epoch: int, step: int = 0):
-        """Generate video samples."""
-        if not self.accelerator.is_main_process:
-            return
-
-        self.logger.info("Generating video samples...")
-
-        # Use EMA model if available
-        model = self.ema.averaged_model if self.config.ema.enabled else self.model
-        model.eval()
-
-        with torch.no_grad():
-            # Get sample batch
-            sample_batch = next(iter(self.dataloader))
-
-            # Only use conditioning if model supports it
-            use_conditioning = self.config.model.use_appearance_conditioning
-            if use_conditioning and "first_frames" in sample_batch:
-                conditioning_frames = sample_batch["first_frames"][
-                    : self.config.sampling.num_samples
-                ]
+        """Generate video samples with proper EMA/model handling."""
+        try:
+            # Determine which model to use and store the choice
+            using_ema = self.config.ema.enabled and self.ema is not None
+            
+            if using_ema:
+                # Use EMA model (already unwrapped, no need to unwrap)
+                model = self.ema.averaged_model
+                model.eval()  # EMA model should be in eval mode
+                self.logger.info("🔄 Using EMA model for sampling")
             else:
-                conditioning_frames = None
+                # Use current training model (unwrap for sampling)
+                model = self.accelerator.unwrap_model(self.model)
+                model.eval()
+                self.logger.info("🔄 Using current training model for sampling")
 
-            # Generate videos
-            sampler = VideoSampler(
-                model=model,
-                video_flow=self.video_flow,
-                accelerator=self.accelerator,
-                config=(
-                    self.config.sampling.to_dict()
-                    if hasattr(self.config.sampling, "to_dict")
-                    else self.config.sampling.__dict__
-                ),
-            )
+            with torch.no_grad():
+                # Get sample batch from separate sampling dataloader
+                sample_batch = next(iter(self.sampling_dataloader))
 
-            generated_videos = sampler.sample(
-                conditioning_frames=conditioning_frames,
-                num_frames=self.config.data.sequence_length,
-                height=self.config.data.frame_size,
-                width=self.config.data.frame_size,
-                num_samples=self.config.sampling.num_samples,  # Add this
-                batch_size=self.config.sampling.batch_size,  # Add this
-                sample_steps=self.config.sampling.sample_steps,
-                cfg_scale=self.config.sampling.cfg_scale,
-            )
+                # Only use conditioning if model supports it
+                use_conditioning = self.config.model.use_appearance_conditioning
+                if use_conditioning and "first_frames" in sample_batch:
+                    conditioning_frames = sample_batch["first_frames"][
+                        : self.config.sampling.num_samples
+                    ]
+                else:
+                    conditioning_frames = None
 
-            # Save samples
-            sample_path = self.exp_dir / "samples" / f"epoch_{epoch:04d}_step_{step:07d}"
-            sampler.save_samples(
-                generated_videos,
-                sample_path,
-                fps=self.config.sampling.fps,
-                save_format=self.config.sampling.save_format,
-            )
+                # Generate videos
+                sampler = VideoSampler(
+                    model=model,
+                    video_flow=self.video_flow,
+                    device=self.config.sampling.device,
+                    config=(
+                        self.config.sampling.to_dict()
+                        if hasattr(self.config.sampling, "to_dict")
+                        else self.config.sampling.__dict__
+                    ),
+                )
 
-            self.logger.info(f"Samples saved to {sample_path}")
+                generated_videos = sampler.sample(
+                    conditioning_frames=conditioning_frames,
+                    num_frames=self.config.data.sequence_length,
+                    height=self.config.data.frame_size,
+                    width=self.config.data.frame_size,
+                    num_samples=self.config.sampling.num_samples,
+                    batch_size=self.config.sampling.batch_size,
+                    sample_steps=self.config.sampling.sample_steps,
+                    cfg_scale=self.config.sampling.cfg_scale,
+                )
 
-        model.train()
+                # Save samples
+                sample_path = self.exp_dir / "samples" / f"epoch_{epoch:04d}_step_{step:07d}"
+                sampler.save_samples(
+                    generated_videos,
+                    sample_path,
+                    fps=self.config.sampling.fps,
+                    save_format=self.config.sampling.save_format,
+                )
+                self.logger.info(f"✅ Samples saved to {sample_path}")
+
+            # CRITICAL: Only put the training model back to train mode
+            if not using_ema:
+                # Put the WRAPPED training model back to train mode
+                self.model.train()  # This is the wrapped model!
+                self.logger.info("🔄 Training model set back to train mode")
+            else:
+                # EMA model should remain in eval mode, but ensure training model is in train mode
+                self.model.train()  # Keep the training model in train mode
+                self.logger.info("🔄 EMA used for sampling, training model remains in train mode")
+                
+        except Exception as e:
+            self.logger.error(f"❌ Error during sampling: {e}")
+            import traceback
+            self.logger.error(f"Traceback: {traceback.format_exc()}")
+            
+            # Ensure training model is in train mode even if sampling fails
+            self.model.train()
 
     def train(self):
         """Main training loop."""
@@ -378,7 +411,7 @@ class VideoMeanFlowTrainer:
             f"✅ Checkpoint manager created (keep last {self.config.logging.keep_last_n_checkpoints})"
         )
 
-        # Prepare with accelerate
+        # Prepare with accelerate (don't prepare sampling_dataloader!)
         self.logger.info("\n🚀 PREPARING WITH ACCELERATE...")
         model, optimizer, dataloader, scheduler = self.accelerator.prepare(
             model, optimizer, dataloader, scheduler
@@ -406,7 +439,7 @@ class VideoMeanFlowTrainer:
         self.logger.info("\n" + "=" * 80)
         self.logger.info("🎯 STARTING TRAINING LOOP")
         self.logger.info("=" * 80)
-        self.logger.info(f"📊 Training Statistics:")
+        self.logger.info("📊 Training Statistics:")
         self.logger.info(f"  Total epochs: {self.config.training.num_epochs}")
         self.logger.info(f"  Steps per epoch: {steps_per_epoch}")
         self.logger.info(f"  Max train steps: {max_train_steps}")
@@ -414,7 +447,6 @@ class VideoMeanFlowTrainer:
         self.logger.info(f"  Gradient accumulation: {self.config.training.gradient_accumulation_steps}")
         self.logger.info("=" * 80)
 
-        best_loss = float("inf")
         global_step = 0
 
         # Single training loop with step-based progress bar
@@ -422,13 +454,14 @@ class VideoMeanFlowTrainer:
             range(0, max_train_steps),
             initial=global_step,
             desc="Steps",
-            disable=not self.accelerator.is_local_main_process,
+            disable=not self.accelerator.is_main_process,
         )
 
         for epoch in range(self.config.training.num_epochs):
             self.model.train()
             
             for _, batch in enumerate(self.dataloader):
+                
                 with self.accelerator.accumulate(self.model):
                     # Forward pass
                     videos = batch["frames"]
@@ -454,54 +487,54 @@ class VideoMeanFlowTrainer:
                     if self.config.ema.enabled and self.accelerator.sync_gradients:
                         self.ema.update(self.model)
 
-                # Update progress and gather loss on each step
+                # Update progress and gather loss only when gradients sync
                 if self.accelerator.sync_gradients:
                     progress_bar.update(1)
                     global_step += 1
-
-                # Gather loss on each step (like reference code)
+                
+                # Gather loss only when syncing (less frequent)
                 gathered_loss = self.accelerator.gather(loss.detach()).mean().item()
                 gathered_mse = self.accelerator.gather(mse_val.detach()).mean().item()
-                
-                # Update progress bar
+
+                # Moving average loss (EMA)
+                if not hasattr(self, "_loss_ema"):
+                    self._loss_ema = gathered_loss
+                else:
+                    ema_beta = 0.98  # Smoothing factor
+                    self._loss_ema = ema_beta * self._loss_ema + (1 - ema_beta) * gathered_loss
+
                 lr = self.optimizer.param_groups[0]["lr"]
                 logs = {
                     "loss": gathered_loss,
-                    "mse": gathered_mse, 
+                    "mse": gathered_mse,
+                    "ema_loss": self._loss_ema,
                     "lr": f"{lr:.2e}"
                 }
                 progress_bar.set_postfix(**logs)
 
-                # Step-based checkpointing
+                # Checkpointing with proper synchronization
                 if (global_step % self.config.logging.save_interval == 0 and global_step > 0) or global_step >= max_train_steps:
+                    # Only main process saves checkpoint
                     if self.accelerator.is_main_process:
-                        is_best = gathered_loss < best_loss
-                        if is_best:
-                            best_loss = gathered_loss
-                            self.logger.info(f"🎉 New best loss: {best_loss:.6f}")
-                        
                         self.logger.info(f"💾 Saving checkpoint at step {global_step}...")
-                        self.checkpoint_manager.save_checkpoint(
-                            model=self.model,
-                            optimizer=self.optimizer,
-                            scheduler=self.scheduler,
-                            ema=self.ema,
-                            step=global_step,  # Add step info
-                            loss=gathered_loss,
-                            is_best=is_best,
-                            config=self.config.to_dict(),
-                        )
-
-                # Step-based sampling
+                        try:
+                            self.checkpoint_manager.save_checkpoint(
+                                model=self.model,
+                                optimizer=self.optimizer,
+                                scheduler=self.scheduler,
+                                ema=self.ema,
+                                steps=global_step,
+                                loss=gathered_loss,
+                                config=self.config.to_dict(),
+                            )
+                            self.logger.info(f"✅ Checkpoint saved successfully")
+                        except Exception as e:
+                            self.logger.error(f"❌ Error saving checkpoint: {e}")
+                    
+                # Sampling with proper synchronization
                 if global_step % self.config.logging.sample_interval == 0 and global_step > 0:
                     if self.accelerator.is_main_process:
-                        self.logger.info(f"🎬 Generating samples at step {global_step}...")
                         self.generate_samples(epoch, global_step)
-                    self.accelerator.wait_for_everyone()
-
-                # # Step-based logging
-                # if self.accelerator.is_main_process and global_step % self.config.logging.log_interval == 0:
-                #     self.logger.info(f"Step {global_step}: loss = {gathered_loss:.4f}, mse = {gathered_mse:.4f}")
 
                 if global_step >= max_train_steps:
                     break
@@ -519,7 +552,6 @@ class VideoMeanFlowTrainer:
             self.logger.info("\n" + "=" * 80)
             self.logger.info("🎉 TRAINING COMPLETED SUCCESSFULLY!")
             self.logger.info("=" * 80)
-            self.logger.info(f"📊 Final best loss: {best_loss:.6f}")
             self.logger.info(f"📁 Results saved in: {self.exp_dir}")
 
         self.accelerator.end_training()
