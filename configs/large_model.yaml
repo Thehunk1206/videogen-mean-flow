@@ -14,7 +14,7 @@ data:
   horizontal_flip_prob: 0.5
   validate_videos: false
   cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_128.json"
-
+  max_stride: 8
 model:
   patch_size: 4
   temporal_patch_size: 2

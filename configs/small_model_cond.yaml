@@ -1,0 +1,112 @@
+# Complete Small Video MeanFlow Config - All Parameters Specified
+# Optimized for testing and debugging with small model size
+
+# =============================================================================
+# EXPERIMENT CONFIGURATION
+# =============================================================================
+experiment:
+  name: "videomeanflow_small_cond"
+  output_dir: "./experiments"  
+  seed: 42
+  resume_from: null  # Set to step number, "latest", "best", or checkpoint path to resume
+  auto_resume: true  # Automatically resume from latest if available
+
+# =============================================================================
+# DATA CONFIGURATION  
+# =============================================================================
+data:
+  # Required fields
+  video_dir: "/disk1/flow_based_research/celebVQ/256x256"
+  sequence_length: 6
+  frame_size: 32
+  
+  # Optional fields
+  num_workers: 32
+  pin_memory: false
+  augment: true
+  horizontal_flip_prob: 0.5
+  validate_videos: false
+  cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_64.json"
+  max_stride: 8
+# =============================================================================
+# MODEL CONFIGURATION
+# =============================================================================
+model:
+  # Required fields
+  patch_size: 4
+  temporal_patch_size: 2
+  hidden_size: 768          
+  depth: 8                  
+  num_heads: 12
+  
+  # Optional fields
+  in_channels: 3
+  mlp_ratio: 4.0
+  learn_sigma: false
+  use_appearance_conditioning: true
+  zero_reference_temporal: true
+
+# =============================================================================
+# MEANFLOW CONFIGURATION
+# =============================================================================
+meanflow:
+  # Required fields
+  normalizer: ["minmax", null, null]
+  
+  # Optional fields  
+  time_sampler: "logit_normal"       
+  time_mu: -0.4
+  time_sigma: 1.0
+  ratio_r_not_equal_t: 0.5
+  cfg_omega: 2.0                  
+  cfg_kappa: 0.5                  
+  cfg_drop_prob: 0.1
+  use_improved_cfg: true
+
+# =============================================================================
+# TRAINING CONFIGURATION
+# =============================================================================
+training:
+  batch_size: 64                
+  num_epochs: 5000                 
+  mixed_precision: "bf16"
+  gradient_accumulation_steps: 4
+  gradient_checkpointing: true   
+  max_grad_norm: 1.0
+  learning_rate: 1e-3             
+  weight_decay: 1e-3
+  beta1: 0.9
+  beta2: 0.999
+  optimizer_type: "adamw8bit" # adamw8bit if bitsandbytes is installed
+  scheduler_type: "cosine"
+  warmup_steps: 500               
+  min_lr_ratio: 0.1
+
+# =============================================================================
+# EMA CONFIGURATION
+# =============================================================================
+ema:
+  enabled: false
+  decay: 0.999                    
+  update_every: 1
+
+# =============================================================================
+# SAMPLING CONFIGURATION
+# =============================================================================
+sampling:
+  num_samples: 25                  
+  batch_size: 1                   
+  sample_steps: 1                 
+  cfg_scale: 1.0                 
+  save_format: "mp4"              
+  fps: 8                          
+  device: "cuda"
+
+# =============================================================================
+# LOGGING CONFIGURATION
+# =============================================================================
+logging:
+  log_interval: 100000                
+  save_interval: 200               
+  sample_interval: 500              
+  keep_last_n_checkpoints: 4
