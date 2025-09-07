@@ -14,6 +14,8 @@ class ExperimentConfig:
     name: str
     output_dir: str
     seed: int = 42
+    resume_from: Optional[str] = None  # Path to checkpoint step, "latest", "best", or checkpoint dir
+    auto_resume: bool = True  # Automatically find and resume from latest checkpoint
 
 
 @dataclass
@@ -29,6 +31,7 @@ class DataConfig:
     horizontal_flip_prob: float = 0.5
     validate_videos: bool = True
     cache_file: Optional[str] = None
+    max_stride: int = 8
 
 
 @dataclass
@@ -177,6 +180,7 @@ def create_default_config() -> VideoMeanFlowConfig:
             horizontal_flip_prob=0.5,
             validate_videos=True,
             cache_file=None,
+            max_stride=8,
         ),
         model=ModelConfig(
             patch_size=4,

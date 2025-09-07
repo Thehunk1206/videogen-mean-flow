@@ -39,6 +39,9 @@ except ImportError:
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
+
 
 class VideoMeanFlowTrainer:
     """Main trainer class for Video MeanFlow."""
@@ -52,7 +55,7 @@ class VideoMeanFlowTrainer:
 
     def setup_accelerator(self):
         """Setup accelerate for distributed training."""
-        ddp_kwargs = DistributedDataParallelKwargs(find_unused_parameters=False)
+        ddp_kwargs = DistributedDataParallelKwargs(find_unused_parameters=False, broadcast_buffers=False)
 
         mixed_precision = self.config.training.mixed_precision
         if mixed_precision == "no":
@@ -192,6 +195,7 @@ class VideoMeanFlowTrainer:
             horizontal_flip_prob=self.config.data.horizontal_flip_prob,
             validate_videos=self.config.data.validate_videos,
             cache_file=self.config.data.cache_file,
+            max_stride=self.config.data.max_stride,
         )
 
         # Main training dataloader (will be prepared by accelerate)
@@ -327,7 +331,7 @@ class VideoMeanFlowTrainer:
                 sampler = VideoSampler(
                     model=model,
                     video_flow=self.video_flow,
-                    device=self.config.sampling.device,
+                    device=self.accelerator.device,
                     config=(
                         self.config.sampling.to_dict()
                         if hasattr(self.config.sampling, "to_dict")
@@ -374,6 +378,60 @@ class VideoMeanFlowTrainer:
             # Ensure training model is in train mode even if sampling fails
             self.model.train()
 
+    def resume_training(
+        self, 
+        model: torch.nn.Module,
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler._LRScheduler,
+        ema: Optional[Any] = None
+    ) -> int:
+        """
+        Attempt to resume training from checkpoint.
+        
+        Args:
+            model: Model to load weights into
+            optimizer: Optimizer to load state into
+            scheduler: Scheduler to load state into  
+            ema: EMA model to load weights into (optional)
+        
+        Returns:
+            Starting global step (0 if no resume)
+        """
+        resume_path = getattr(self.config.experiment, 'resume_from', None)
+        auto_resume = getattr(self.config.experiment, 'auto_resume', True)
+        
+        # Determine what to resume from
+        if resume_path:
+            self.logger.info(f"🔄 Attempting to resume from: {resume_path}")
+            metadata = self.checkpoint_manager.load_checkpoint(
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                ema=ema,
+                checkpoint_path=resume_path
+            )
+        elif auto_resume and self.checkpoint_manager.has_checkpoint():
+            self.logger.info("🔄 Auto-resuming from latest checkpoint...")
+            metadata = self.checkpoint_manager.load_checkpoint(
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                ema=ema,
+                checkpoint_path="latest"
+            )
+        else:
+            self.logger.info("🆕 Starting fresh training (no resume)")
+            return 0
+            
+        if metadata:
+            global_step = metadata.get('steps', 0)
+            loss = metadata.get('loss', 'unknown')
+            self.logger.info(f"✅ Resumed training from step {global_step} (loss: {loss})")
+            return global_step
+        else:
+            self.logger.warning("⚠️ Failed to load checkpoint, starting fresh")
+            return 0
+
     def train(self):
         """Main training loop."""
         # Create components
@@ -388,9 +446,6 @@ class VideoMeanFlowTrainer:
             optimizer, self.config.training.__dict__, len(dataloader)
         )
 
-        self.logger.info(f"✅ Optimizer: {optimizer.__class__.__name__}")
-        self.logger.info(f"✅ Scheduler: {scheduler.__class__.__name__}")
-
         # Setup EMA
         ema = None
         if self.config.ema.enabled:
@@ -398,69 +453,94 @@ class VideoMeanFlowTrainer:
             ema = EMAModel(
                 model=model, decay=self.config.ema.decay, device=self.accelerator.device
             )
-            self.logger.info(f"✅ EMA enabled with decay: {self.config.ema.decay}")
 
         # Setup checkpoint manager
         self.logger.info("\n💾 SETTING UP CHECKPOINTS...")
-        checkpoint_manager = CheckpointManager(
+        self.checkpoint_manager = CheckpointManager(
             exp_dir=self.exp_dir,
             keep_last_n=self.config.logging.keep_last_n_checkpoints,
             accelerator=self.accelerator,
         )
-        self.logger.info(
-            f"✅ Checkpoint manager created (keep last {self.config.logging.keep_last_n_checkpoints})"
-        )
 
-        # Prepare with accelerate (don't prepare sampling_dataloader!)
+        # Prepare with accelerate
         self.logger.info("\n🚀 PREPARING WITH ACCELERATE...")
         model, optimizer, dataloader, scheduler = self.accelerator.prepare(
             model, optimizer, dataloader, scheduler
         )
         self.logger.info("✅ All components prepared with Accelerate")
 
-        # Store components
+        # 🔄 RESUME AFTER ACCELERATE PREPARE
+        self.logger.info("\n🔄 CHECKING FOR RESUME...")
+        
+        if self.accelerator.is_main_process:
+            global_step = self.resume_training(
+                model=model,
+                optimizer=optimizer, 
+                scheduler=scheduler,
+                ema=ema
+            )
+            global_step = global_step + 1
+        else:
+            global_step = 0
+
+        # Synchronize all processes
+        if self.accelerator.num_processes > 1:
+            import torch.distributed as dist
+            step_tensor = torch.tensor([global_step], dtype=torch.long, device=self.accelerator.device)
+            dist.broadcast(step_tensor, src=0)
+            global_step = step_tensor.item()
+
+        # Store components...
         self.model: VideoDiT = model
         self.optimizer: Optimizer = optimizer
         self.dataloader: DataLoader = dataloader
         self.scheduler: torch.optim.lr_scheduler._LRScheduler = scheduler
         self.video_flow: VideoMeanFlow = video_flow
         self.ema: EMAModel = ema
-        self.checkpoint_manager: CheckpointManager = checkpoint_manager
+        self.logger.info("✅ All components prepared with Accelerate")
 
+    
         # Calculate training statistics
         effective_batch_size = (
             self.config.training.batch_size
             * self.accelerator.num_processes
             * self.config.training.gradient_accumulation_steps
         )
-        steps_per_epoch = len(dataloader) // self.accelerator.gradient_accumulation_steps
-        max_train_steps = self.config.training.num_epochs * steps_per_epoch // self.accelerator.num_processes
 
+        max_train_steps = self.config.training.num_epochs * (len(dataloader) // self.accelerator.gradient_accumulation_steps)
+
+
+        # Resume (every rank) - this is the only way to resume training with accelerate 
         self.logger.info("\n" + "=" * 80)
         self.logger.info("🎯 STARTING TRAINING LOOP")
         self.logger.info("=" * 80)
         self.logger.info("📊 Training Statistics:")
         self.logger.info(f"  Total epochs: {self.config.training.num_epochs}")
-        self.logger.info(f"  Steps per epoch: {steps_per_epoch}")
+        self.logger.info(f"  Steps per epoch: {len(dataloader) // self.accelerator.gradient_accumulation_steps}")
         self.logger.info(f"  Max train steps: {max_train_steps}")
+        self.logger.info(f"  Starting from step: {global_step}")  # Show resume info
         self.logger.info(f"  Effective batch size: {effective_batch_size}")
         self.logger.info(f"  Gradient accumulation: {self.config.training.gradient_accumulation_steps}")
         self.logger.info("=" * 80)
 
-        global_step = 0
-
         # Single training loop with step-based progress bar
         progress_bar = tqdm(
             range(0, max_train_steps),
-            initial=global_step,
+            initial=global_step,  # Start from resumed step
             desc="Steps",
             disable=not self.accelerator.is_main_process,
         )
 
-        for epoch in range(self.config.training.num_epochs):
+        for epoch in range(global_step // (len(dataloader) // self.accelerator.gradient_accumulation_steps), self.config.training.num_epochs):
             self.model.train()
+
+            # For the very first (resumed) epoch, skip consumed batches
+            if epoch == global_step // (len(dataloader) // self.accelerator.gradient_accumulation_steps) and global_step % (len(dataloader) // self.accelerator.gradient_accumulation_steps) > 0:
+                batch_iter = self.accelerator.skip_first_batches(self.dataloader, global_step % (len(dataloader) // self.accelerator.gradient_accumulation_steps))
+            else:
+                batch_iter = self.dataloader
             
-            for _, batch in enumerate(self.dataloader):
+            for _, batch in enumerate(batch_iter):
                 
                 with self.accelerator.accumulate(self.model):
                     # Forward pass
@@ -482,7 +562,10 @@ class VideoMeanFlowTrainer:
 
                     self.optimizer.step()
                     self.optimizer.zero_grad(set_to_none=True)
-
+                    
+                    if self.accelerator.sync_gradients:
+                        self.scheduler.step()
+                
                     # Update EMA when gradients sync
                     if self.config.ema.enabled and self.accelerator.sync_gradients:
                         self.ema.update(self.model)
@@ -532,16 +615,21 @@ class VideoMeanFlowTrainer:
                             self.logger.error(f"❌ Error saving checkpoint: {e}")
                     
                 # Sampling with proper synchronization
-                if global_step % self.config.logging.sample_interval == 0 and global_step > 0:
+                if global_step % self.config.logging.sample_interval == 0 and global_step > 0:                    
+                    
+                    self.accelerator.wait_for_everyone()
+
                     if self.accelerator.is_main_process:
                         self.generate_samples(epoch, global_step)
 
+                    self.accelerator.wait_for_everyone()
+                    
                 if global_step >= max_train_steps:
                     break
             
             # Log epoch completion
-            if self.accelerator.is_main_process:
-                self.logger.info(f"Completed epoch {epoch+1}/{self.config.training.num_epochs}")
+            # if self.accelerator.is_main_process:
+            #     self.logger.info(f"Completed epoch {epoch+1}/{self.config.training.num_epochs}")
                 
             if global_step >= max_train_steps:
                 break

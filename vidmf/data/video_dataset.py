@@ -33,7 +33,7 @@ class VideoDataset(Dataset):
         augment: bool = True,
         horizontal_flip_prob: float = 0.5,
         max_stride: int = 8,
-    ):
+        ):
         """
         Args:
             video_dir: Directory containing video files

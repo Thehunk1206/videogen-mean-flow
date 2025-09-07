@@ -125,11 +125,34 @@ def stopgrad(x):
     return x.detach()
 
 
-def adaptive_l2_loss(error, gamma=0.5, c=1e-3):
-    """Adaptive L2 loss function."""
-    # For video: error shape is (B, C, T, H, W)
-    delta_sq = torch.mean(error**2, dim=(1, 2, 3, 4), keepdim=False)  # (B,)
-    p = 1.0 - gamma
-    w = 1.0 / (delta_sq + c).pow(p)
-    loss = delta_sq
-    return (stopgrad(w) * loss).mean()
+# def adaptive_l2_loss(error, gamma=0.5, c=1e-3):
+#     """Adaptive L2 loss function."""
+#     # For video: error shape is (B, C, T, H, W)
+#     delta_sq = torch.mean(error**2, dim=(1, 2, 3, 4), keepdim=False)  # (B,)
+#     p = 1.0 - gamma
+#     w = 1.0 / (delta_sq + c).pow(p)
+#     loss = delta_sq
+#     return (stopgrad(w) * loss).mean()
+
+
+def adaptive_l2_loss(error, adaptive_p=1.0, c=1e-3, weighting="adaptive") -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Adaptive L2 loss for video data.
+    Args:
+        error: Tensor of shape (B, C, T, H, W)
+        adaptive_p: Exponent for adaptive weighting (default 0.5)
+        c: Small constant for numerical stability (default 1e-3)
+        weighting: "adaptive" or "none"
+    Returns:
+        loss: Weighted loss (scalar)
+        loss_mean_ref: Mean squared error (scalar)
+    """
+    # Compute per-sample squared error (sum over all but batch)
+    loss_mid = torch.sum((error ** 2).reshape(error.shape[0], -1), dim=-1)  # shape from (B, C, T, H, W) to (B,)
+    if weighting == "adaptive":
+        weights = 1.0 / (loss_mid.detach() + c).pow(adaptive_p)
+        loss = (weights * loss_mid).mean()
+    else:
+        loss = loss_mid.mean()
+    loss_mean_ref = (error ** 2).mean()
+    return loss, loss_mean_ref

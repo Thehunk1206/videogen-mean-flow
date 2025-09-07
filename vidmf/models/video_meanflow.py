@@ -102,9 +102,6 @@ class VideoMeanFlow:
         assert 0 <= ratio_r_not_equal_t <= 1, "ratio_r_not_equal_t must be in [0, 1]"
 
         if self.use_improved_cfg:
-            assert 0 <= cfg_omega <= 1, "cfg_omega must be in [0, 1]"
-            assert 0 <= cfg_kappa <= 1, "cfg_kappa must be in [0, 1]"
-            assert cfg_omega + cfg_kappa <= 1, "cfg_omega + cfg_kappa must be <= 1"
             print(
                 f"Improved CFG enabled: ω={cfg_omega}, κ={cfg_kappa}, p_drop={cfg_drop_prob}"
             )
@@ -181,7 +178,8 @@ class VideoMeanFlow:
 
         if (
             self.use_improved_cfg
-            and conditioning_frames is not None
+            and conditioning_frames is not None and 
+            self.cfg_omega > 1.0
         ):
             # Create dropout mask
             unconditional_mask = torch.rand(B, device=device) < self.cfg_drop_prob
@@ -239,7 +237,7 @@ class VideoMeanFlow:
                         torch.ones_like(cfg_t),
                     ) # ->  (v_tilde, 0, 1)
                     _, cfg_dudt = torch.autograd.functional.jvp(
-                        fn_cfg, primals_cfg, tangents_cfg, create_graph=True
+                        fn_cfg, primals_cfg, tangents_cfg
                     )
 
                     cfg_u_target = cfg_v_tilde - cfg_time_diff * cfg_dudt
@@ -279,7 +277,7 @@ class VideoMeanFlow:
                         torch.ones_like(no_cfg_t),
                     )
                     _, no_cfg_dudt = torch.autograd.functional.jvp(
-                        fn_no_cfg, primals_no_cfg, tangents_no_cfg, create_graph=True
+                        fn_no_cfg, primals_no_cfg, tangents_no_cfg
                     )
 
                     no_cfg_u_target = no_cfg_v_sample - no_cfg_time_diff * no_cfg_dudt
@@ -296,7 +294,7 @@ class VideoMeanFlow:
                     return model(z_arg, r_arg, t_arg, **conditioning_kwargs)
 
                 _, dudt = torch.autograd.functional.jvp(
-                    fn_standard, primals, tangents, create_graph=True
+                    fn_standard, primals, tangents
                 )
                 u_target = v_sample - time_diff * dudt
         else:
@@ -308,7 +306,7 @@ class VideoMeanFlow:
                 return model(z_arg, r_arg, t_arg, **conditioning_kwargs)
 
             _, dudt = torch.autograd.functional.jvp(
-                fn_standard, primals, tangents, create_graph=True
+                fn_standard, primals, tangents
             )
             u_target = v_sample - time_diff * dudt
 
@@ -317,8 +315,7 @@ class VideoMeanFlow:
 
         # Compute loss
         error = u - stopgrad(u_target)
-        loss = adaptive_l2_loss(error)
-        mse_val = (error ** 2).mean()
+        loss, mse_val = adaptive_l2_loss(error, adaptive_p=1.0, c=1e-4, weighting="adaptive")
 
         return loss, mse_val
 
