@@ -138,21 +138,19 @@ def stopgrad(x):
 def adaptive_l2_loss(error, adaptive_p=1.0, c=1e-3, weighting="adaptive") -> tuple[torch.Tensor, torch.Tensor]:
     """
     Adaptive L2 loss for video data.
-    Args:
-        error: Tensor of shape (B, C, T, H, W)
-        adaptive_p: Exponent for adaptive weighting (default 0.5)
-        c: Small constant for numerical stability (default 1e-3)
-        weighting: "adaptive" or "none"
-    Returns:
-        loss: Weighted loss (scalar)
-        loss_mean_ref: Mean squared error (scalar)
     """
-    # Compute per-sample squared error (sum over all but batch)
-    loss_mid = torch.sum((error ** 2).reshape(error.shape[0], -1), dim=-1)  # shape from (B, C, T, H, W) to (B,)
+    # Compute per-sample sum of squared errors (used for adaptive weighting)
+    loss_mid = torch.sum((error ** 2).reshape(error.shape[0], -1), dim=-1)
+    
+    # Always calculate the true Mean Squared Error for reference logging
+    loss_mean_ref = (error ** 2).mean()
+
     if weighting == "adaptive":
+        # Using .detach() is crucial here to not affect the gradient of the error itself
         weights = 1.0 / (loss_mid.detach() + c).pow(adaptive_p)
         loss = (weights * loss_mid).mean()
     else:
-        loss = loss_mid.mean()
-    loss_mean_ref = (error ** 2).mean()
+        # CORRECTED: The loss should be the MSE itself, not the mean of sums.
+        loss = loss_mean_ref
+
     return loss, loss_mean_ref
