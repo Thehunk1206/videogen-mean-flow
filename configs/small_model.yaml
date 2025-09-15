@@ -5,7 +5,7 @@
 # EXPERIMENT CONFIGURATION
 # =============================================================================
 experiment:
-  name: "videomeanflow_small_64_patch_2"
+  name: "videomeanflow_small_64_patch_4_temp_2"
   output_dir: "./experiments"  
   seed: 42
   resume_from: null  # Set to step number, "latest", "best", or checkpoint path to resume
@@ -17,27 +17,27 @@ experiment:
 data:
   # Required fields
   video_dir: "/disk1/flow_based_research/celebVQ/256x256"
-  sequence_length: 6
+  sequence_length: 8
   frame_size: 64
   
   # Optional fields
-  num_workers: 8
+  num_workers: 16
   pin_memory: false
   augment: true
   horizontal_flip_prob: 0.5
   validate_videos: false
-  cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_64.json"
+  cache_file: "/disk1/flow_based_research/celebVQ/256x256/video_cache_32.json"
   max_stride: 1
 # =============================================================================
 # MODEL CONFIGURATION
 # =============================================================================
 model:
   # Required fields
-  patch_size: 2
+  patch_size: 4
   temporal_patch_size: 2
-  hidden_size: 576          
-  depth: 8                  
-  num_heads: 9
+  hidden_size: 768          
+  depth: 12                  
+  num_heads: 12
   
   # Optional fields
   in_channels: 3
@@ -61,26 +61,26 @@ meanflow:
   cfg_omega: 1.0                  
   cfg_kappa: 0.3                  
   cfg_drop_prob: 0.1
-  use_improved_cfg: true
+  use_improved_cfg: false
 
 # =============================================================================
 # TRAINING CONFIGURATION
 # =============================================================================
 training:
-  batch_size: 4                
-  num_epochs: 10000                 
+  batch_size: 16                
+  num_epochs: 8000                 
   mixed_precision: "bf16"
   gradient_accumulation_steps: 4
   gradient_checkpointing: true   
   max_grad_norm: 1.0
-  learning_rate: 1e-4             
-  weight_decay: 1e-3
+  learning_rate: 5e-5             
+  weight_decay: 1e-4
   beta1: 0.9
   beta2: 0.999
   optimizer_type: "adamw" # adamw8bit if bitsandbytes is installed
   scheduler_type: "cosine"
-  warmup_steps: 500               
-  min_lr_ratio: 0.09
+  warmup_steps: 0               
+  min_lr_ratio: 0.1
 
 # =============================================================================
 # EMA CONFIGURATION
@@ -94,7 +94,7 @@ ema:
 # SAMPLING CONFIGURATION
 # =============================================================================
 sampling:
-  num_samples: 64             
+  num_samples: 100             
   batch_size: 1                   
   sample_steps: 1                
   cfg_scale: 1.0                  
@@ -107,6 +107,6 @@ sampling:
 # =============================================================================
 logging:
   log_interval: 100000                
-  save_interval: 100              
-  sample_interval: 200             
+  save_interval: 200              
+  sample_interval: 1000             
   keep_last_n_checkpoints: 4      
