@@ -315,7 +315,7 @@ class VideoMeanFlow:
 
         # Compute loss
         error = u - stopgrad(u_target)
-        loss, mse_val = adaptive_l2_loss(error, adaptive_p=1.0, c=1e-4, weighting="adaptive")
+        loss, mse_val = adaptive_l2_loss(error, adaptive_p=0.5, c=1e-4, weighting="adaptive")
 
         return loss, mse_val
 
