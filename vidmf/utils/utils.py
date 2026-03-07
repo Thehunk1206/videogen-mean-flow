@@ -125,16 +125,6 @@ def stopgrad(x):
     return x.detach()
 
 
-# def adaptive_l2_loss(error, gamma=0.5, c=1e-3):
-#     """Adaptive L2 loss function."""
-#     # For video: error shape is (B, C, T, H, W)
-#     delta_sq = torch.mean(error**2, dim=(1, 2, 3, 4), keepdim=False)  # (B,)
-#     p = 1.0 - gamma
-#     w = 1.0 / (delta_sq + c).pow(p)
-#     loss = delta_sq
-#     return (stopgrad(w) * loss).mean()
-
-
 def adaptive_l2_loss(error, adaptive_p=1.0, c=1e-3, weighting="adaptive") -> tuple[torch.Tensor, torch.Tensor]:
     """
     Adaptive L2 loss for video data.
